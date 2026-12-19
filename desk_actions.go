@@ -12,6 +12,12 @@ import (
 )
 
 func (e *Engine) executePlan(p deskPlan) error {
+	if e.ch.readOnly {
+		return errors.New("只读模式禁止启动交易任务")
+	}
+	if !p.confirmed || p.paused() {
+		return errors.New("缺少本次密码确认")
+	}
 	e.v.mu.Lock()
 	fresh := e.v.current()
 	e.v.mu.Unlock()
@@ -32,7 +38,8 @@ func (e *Engine) executePlan(p deskPlan) error {
 	for _, msg := range p.Skips {
 		log.Print("跳过 · ", msg)
 	}
-	return e.startJob(p.Title, p.Total, func(ctx context.Context, j *Job) error {
+	return e.runJob(p.Title, p.Total, p.cleanup(), func(ctx context.Context, j *Job) error {
+		ctx = context.WithValue(ctx, scopeKey{}, scopeFor(e, p))
 		switch p.query.Action {
 		case "deploy", "enroll", "drop", "delegate", "revoke", "teamPlay", "clearTeam":
 			return e.teamWork(ctx, j, p, ws, m)
@@ -115,6 +122,8 @@ func (e *Engine) operate(ctx context.Context, q addrReq, m, w *Wallet, i int) er
 	g := e.g
 	addr := w.Address
 	switch q.Action {
+	case "clearArena":
+		return g.clearArena(ctx, w)
 	case "transfer":
 		v, err := toWei(q.Amount)
 		if err != nil {
@@ -132,6 +141,12 @@ func (e *Engine) operate(ctx context.Context, q addrReq, m, w *Wallet, i int) er
 			bal, err := g.callUint(ctx, part.coin, encode(selFTBalanceOf, wordAddr(addr)))
 			if err != nil {
 				return err
+			}
+			if part.coin == DAI {
+				native, x := e.ch.BalanceAt(ctx, addr)
+				if x != nil || native == nil || native.Cmp(bal) != 0 {
+					return errors.New("DAI 余额不一致或未知，未补款")
+				}
 			}
 			need := new(big.Int).Sub(big18(part.target), bal)
 			if need.Sign() > 0 {
@@ -221,6 +236,7 @@ func (e *Engine) runGroups(parent context.Context, j *Job, p deskPlan, ws []*Wal
 				defer wg.Done()
 				w := ws[i]
 				addr := w.Address
+				ctx := context.WithValue(ctx, gasRoundKey{}, gasRound{who: addr, pass: pass})
 				primary := *g
 				primary.funding = &roundAccount{day: p.day, who: m.Address}
 				account := &roundAccount{who: addr, master: m, source: &primary, day: p.day, requireFull: q.TopUp && addr != m.Address}
@@ -269,6 +285,10 @@ func (e *Engine) runGroups(parent context.Context, j *Job, p deskPlan, ws []*Wal
 					enter: func(st *PlayerState) bool {
 						fee, err := g.EntryFee(ctx)
 						if err != nil || fee == nil || fee.Sign() <= 0 || fee.Cmp(entryFee) > 0 || st.ArenaCredit == nil || st.FTBalance == nil || day.Cmp(g.GameDay()) != 0 {
+							return false
+						}
+						if !entryGrantOK(st.FTAllowance, fee, st.ArenaCredit) {
+							log.Print("擂台授权未知、过高或非零但不足，未补款；请先核实并清零异常额度")
 							return false
 						}
 						floor[i] = st.GamesToday.Uint64() + 1

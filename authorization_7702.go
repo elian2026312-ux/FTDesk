@@ -42,7 +42,7 @@ func (b *prepared7702) readSnapshot(ctx context.Context, e *Engine, receipt *typ
 	cc, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	cl := e.ch.client()
-	if cl == nil || len(b.accounts) == 0 || e.teamID() != b.plan.Team {
+	if cl == nil || len(b.accounts) == 0 || (!b.plan.detached() && e.teamID() != b.plan.Team) {
 		return nil, errors.New("7702 节点或队伍已变，请重新核对")
 	}
 	team := common.HexToAddress(b.plan.Team)
@@ -93,7 +93,7 @@ func (b *prepared7702) readSnapshot(ctx context.Context, e *Engine, receipt *typ
 	}
 	raw, err := hexutil.Decode(code)
 	sponsor := b.accounts[0]
-	if err != nil || (!matchesTeam(raw, team, sponsor) && !(b.plan.query.Action == "revoke" && codePinned(parseArtifact(legacyArtifact), raw, team, sponsor))) {
+	if err != nil || (!b.plan.detached() && !matchesTeam(raw, team, sponsor) && !(b.plan.query.Action == "revoke" && codePinned(parseArtifact(legacyArtifact), raw, team, sponsor))) {
 		return nil, errors.New("7702 队伍合约或绑定主号不匹配")
 	}
 	if receipt == nil {
@@ -142,7 +142,7 @@ func (b *prepared7702) readSnapshot(ctx context.Context, e *Engine, receipt *typ
 			return nil, errors.New("7702 链头变化或未知，停止")
 		}
 	}
-	if cl != e.ch.client() || e.teamID() != b.plan.Team {
+	if cl != e.ch.client() || (!b.plan.detached() && e.teamID() != b.plan.Team) {
 		return nil, errors.New("7702 节点或队伍已切换")
 	}
 	if cc.Err() != nil {
@@ -221,6 +221,9 @@ func (b *prepared7702) recheck(ctx context.Context, e *Engine) error {
 }
 
 func (e *Engine) change7702(ctx context.Context, p deskPlan, m *Wallet, ws []*Wallet) error {
+	if e.ch.readOnly {
+		return errors.New("只读模式禁止委托签名")
+	}
 	if len(ws) == 0 || len(ws) > 24 || !common.IsHexAddress(p.Master) || common.HexToAddress(p.Master) != m.Address || p.day != time.Now().Unix()/86400 {
 		return errors.New("7702 计划失效")
 	}
@@ -250,6 +253,32 @@ func (e *Engine) change7702(ctx context.Context, p deskPlan, m *Wallet, ws []*Wa
 	if err = b.validAt(ctx, time.Now()); err != nil {
 		return err
 	}
+	if e.ch.managed {
+		if p.query.Action != "revoke" {
+			return errScope
+		}
+		var proof readSet
+		ns := map[common.Address]uint64{}
+		for i, a := range b.accounts {
+			proof.add("eth_getCode", a)
+			ns[a] = before[i].nonce
+		}
+		if proof.strictRead(ctx, e.ch, nil) != nil || e.ch.corroborate(ctx, &proof, ns) != nil {
+			return errPeers
+		}
+		for i, op := range proof.items {
+			code := *op.Result.(*hexutil.Bytes)
+			if i == 0 && len(code) != 0 {
+				return errPeers
+			}
+			if i > 0 {
+				target, ok := types.ParseDelegation(code)
+				if !ok || target != common.HexToAddress(p.Team) {
+					return errPeers
+				}
+			}
+		}
+	}
 	b.before = before
 	b.after = slices.Clone(before)
 	for i, w := range ws {
@@ -265,6 +294,13 @@ func (e *Engine) change7702(ctx context.Context, p deskPlan, m *Wallet, ws []*Wa
 		}
 		if err = b.validAt(ctx, time.Now()); err != nil {
 			return err
+		}
+		sc, err := e.ch.scope(ctx)
+		if err != nil {
+			return err
+		}
+		if sc != nil && (!sc.selected[w.Address] || sc.master != m.Address || sc.p.Team != p.Team || sc.p.query.Action != p.query.Action) {
+			return errScope
 		}
 		entry, x := types.SignSetCode(w.Key, types.SetCodeAuthorization{ChainID: *uint256.NewInt(chainID), Address: dst, Nonce: account.nonce})
 		if x != nil {

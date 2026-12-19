@@ -150,7 +150,7 @@ func TestPendingCanceledOnLocalVaultChange(t *testing.T) {
 	if err := other.SetMaster(other.Meta()[1].Address); err != nil {
 		t.Fatal(err)
 	}
-	if hit(s, "execute", `{"ticket":"`+ticket+`"}`).Code == 200 {
+	if hit(s, "execute", `{"ticket":"`+ticket+`","password":"`+t.Name()+`"}`).Code == 200 {
 		t.Fatal("outdated local authority")
 	}
 }

@@ -20,6 +20,8 @@ import (
 // Chain 是带 RPC 故障转移的只读+写客户端，结构与 funbot 的 chain.go 一致：
 // 多个 RPC 轮询、eth_call 批量、legacy 交易发送、receipt 等待。
 type Chain struct {
+	readOnly bool
+	managed  bool
 	mu       sync.Mutex
 	dialMu   sync.Mutex
 	sendMu   sync.Mutex
@@ -55,7 +57,7 @@ func (c *Chain) Dial(ctx context.Context) error {
 	for offset := range c.rpcs {
 		i := (start + offset) % len(c.rpcs)
 		attemptCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
-		cl, err := ethclient.DialContext(attemptCtx, c.rpcs[i])
+		cl, err := openNode(attemptCtx, c.rpcs[i])
 		if err != nil {
 			cancel()
 			last = err
@@ -276,6 +278,12 @@ func (c *Chain) EstimateGas(ctx context.Context, from common.Address, to common.
 
 // Send makes one RPC attempt. An ambiguous response is not consent to resubmit.
 func (c *Chain) Send(ctx context.Context, tx *types.Transaction) error {
+	if c.readOnly {
+		return errors.New("只读模式禁止广播")
+	}
+	if _, err := c.scope(ctx); err != nil {
+		return err
+	}
 	c.sendMu.Lock()
 	defer c.sendMu.Unlock()
 	if err := ctx.Err(); err != nil {
@@ -287,6 +295,15 @@ func (c *Chain) Send(ctx context.Context, tx *types.Transaction) error {
 	cl := c.client()
 	if cl == nil {
 		return errors.New("RPC 已切换")
+	}
+	s, x := c.scope(ctx)
+	if x != nil {
+		return x
+	}
+	if c.managed {
+		if x = s.consume(tx); x != nil {
+			return x
+		}
 	}
 	payload, err := tx.MarshalBinary()
 	if err != nil {

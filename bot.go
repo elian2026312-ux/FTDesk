@@ -37,6 +37,12 @@ func (g *Game) sendCall(ctx context.Context, w *Wallet, to common.Address, data 
 
 func (g *Game) sendTx(ctx context.Context, w *Wallet, to common.Address, data []byte, value *big.Int) (bool, uint64, string) {
 	c := g.ch
+	if c.readOnly {
+		return false, 0, "只读模式禁止签名"
+	}
+	if _, err := c.scope(ctx); err != nil {
+		return false, 0, err.Error()
+	}
 	gp, err := c.livePrice(ctx)
 	if err != nil {
 		return false, 0, err.Error()
@@ -84,6 +90,9 @@ func (g *Game) sendTx(ctx context.Context, w *Wallet, to common.Address, data []
 		GasPrice: gp,
 		Data:     data,
 	})
+	if err := c.beforeSign(ctx, w.Address, tx); err != nil {
+		return false, 0, err.Error()
+	}
 	signed, err := types.SignTx(tx, types.NewEIP155Signer(big.NewInt(chainID)), w.Key)
 	if err != nil {
 		return false, 0, "sign: " + err.Error()
@@ -119,6 +128,10 @@ func (g *Game) approveFT(ctx context.Context, w *Wallet, need *big.Int) bool {
 	if err != nil || ctx.Err() != nil {
 		return false
 	}
+	if g.ch.managed && (allow.Cmp(entryFee) > 0 || allow.Sign() > 0 && allow.Cmp(need) < 0) {
+		log.Print("已有不合适的擂台授权，先清零")
+		return false
+	}
 	if allow.Cmp(need) >= 0 {
 		return true
 	}
@@ -129,7 +142,7 @@ func (g *Game) approveFT(ctx context.Context, w *Wallet, need *big.Int) bool {
 		return false
 	}
 	now, x := g.allowanceFT(ctx, w.Address)
-	return x == nil && now.Cmp(need) >= 0
+	return x == nil && now.Cmp(need) == 0
 }
 
 func (g *Game) allowanceFT(ctx context.Context, owner common.Address) (*big.Int, error) {
@@ -180,6 +193,9 @@ func (g *Game) tryEnter(ctx context.Context, w *Wallet, st *PlayerState, fee *bi
 	if ftBal == nil || st.ArenaCredit == nil || ftBal.Cmp(minBalance) < 0 {
 		log.Printf("%s 跳过进场: FT不足 (需 %.2f, 有 %.2f, 可抵 %.2f)",
 			short(w.Address), fdiv(minBalance, 1e18), fdiv(ftBal, 1e18), fdiv(credit, 1e18))
+		return false
+	}
+	if g.ch.managed && !entryGrantOK(st.FTAllowance, fee, st.ArenaCredit) {
 		return false
 	}
 	need := cash

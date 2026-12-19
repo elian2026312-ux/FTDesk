@@ -11,22 +11,23 @@ import (
 	"time"
 )
 
-var jobs = map[string]string{"play": "新增对局", "rotate": "自动轮转", "transfer": "定额转入 FT", "fund": "补足 FT / DAI", "claim": "领取收益", "harvest": "领取并归集 FT", "sweep": "归集余额", "bind": "永久拜师", "approve": "授权一场 FT", "prepare": "拜师 + 授权", "deploy": "部署 FT 队伍", "delegate": "委托小号", "revoke": "撤销小号委托", "enroll": "加入链上名册", "drop": "移出链上名册", "teamPlay": "同笔报名", "clearTeam": "清除主号补差授权"}
+var jobs = map[string]string{"clearArena": "清除选中账号的擂台 FT 授权", "play": "新增对局", "rotate": "自动轮转", "transfer": "定额转入 FT", "fund": "补足 FT / DAI", "claim": "领取收益", "harvest": "领取并归集 FT", "sweep": "归集余额", "bind": "永久拜师", "approve": "授权一场 FT", "prepare": "拜师 + 授权", "deploy": "部署 FT 队伍", "delegate": "委托小号", "revoke": "撤销小号委托", "enroll": "加入链上名册", "drop": "移出链上名册", "teamPlay": "同笔报名", "clearTeam": "清除主号补差授权"}
 
 type deskPlan struct {
-	Title   string   `json:"title"`
-	Master  string   `json:"master"`
-	Team    string   `json:"team"`
-	Addrs   []string `json:"addrs"`
-	Counts  []int    `json:"counts"`
-	Total   int      `json:"total"`
-	Fee     int      `json:"fee"`
-	Skips   []string `json:"skips"`
-	Notes   []string `json:"notes"`
-	Ticket  string   `json:"ticket,omitempty"`
-	query   addrReq
-	expires time.Time
-	day     int64
+	confirmed bool
+	Title     string   `json:"title"`
+	Master    string   `json:"master"`
+	Team      string   `json:"team"`
+	Addrs     []string `json:"addrs"`
+	Counts    []int    `json:"counts"`
+	Total     int      `json:"total"`
+	Fee       int      `json:"fee"`
+	Skips     []string `json:"skips"`
+	Notes     []string `json:"notes"`
+	Ticket    string   `json:"ticket,omitempty"`
+	query     addrReq
+	expires   time.Time
+	day       int64
 }
 
 var number = regexp.MustCompile(`^[0-9]{1,7}(\.[0-9]{1,18})?$`)
@@ -47,7 +48,10 @@ func planFor(q addrReq, ms []SeatMeta, sn Snapshot, set Settings) (deskPlan, err
 	if p.Title == "" {
 		return fail("未知操作")
 	}
-	if !sn.Ready || time.Now().Unix()-sn.Updated > 90 {
+	if err := setRecovery(&p); err != nil {
+		return fail(err.Error())
+	}
+	if !p.cleanup() && (!sn.Ready || time.Now().Unix()-sn.Updated > 90) {
 		return fail("请刷新有效链上快照后重试")
 	}
 	users := map[common.Address]SeatMeta{}
@@ -64,6 +68,9 @@ func planFor(q addrReq, ms []SeatMeta, sn Snapshot, set Settings) (deskPlan, err
 			p.Master = m.Address
 		}
 	}
+	if p.detached() && (users[common.HexToAddress(p.Team)].Address != "" || common.HexToAddress(p.Team) == Arena) {
+		return fail("回收目标不能是本库账号或擂台")
+	}
 	if p.Master == "" {
 		return fail("请先设置主号")
 	}
@@ -71,7 +78,7 @@ func planFor(q addrReq, ms []SeatMeta, sn Snapshot, set Settings) (deskPlan, err
 		p.Addrs = []string{p.Master}
 		p.Counts = []int{1}
 		p.Total = 1
-		p.Notes = []string{"仅清除主号给已核验 V2 队伍的 FT 额度，非撤销 EIP-7702。未确认的交易请先核对。"}
+		p.Notes = []string{"仅清除主号给指定地址的 FT 额度，非撤销 EIP-7702。未确认的交易请先核对。"}
 		return p, nil
 	}
 	if q.Action == "deploy" {
@@ -138,11 +145,13 @@ func planFor(q addrReq, ms []SeatMeta, sn Snapshot, set Settings) (deskPlan, err
 		p.Notes = append(p.Notes, "领取收益后把小号全部可用 FT（含本金）转到主号，不转 DAI")
 	case "delegate":
 		p.Notes = append(p.Notes, "持久 EIP-7702 授权：主号可用小号 FT 向固定擂台报名（每次最多 90 FT），直至撤销。仅限已校验的本版合约，不覆盖外部委托。")
+	case "clearArena":
+		p.Notes = append(p.Notes, "只把选中账号对固定擂台的 FT 额度设为零，各自付 Gas，不撤销 7702。")
 	case "revoke":
-		p.Notes = append(p.Notes, "只清除本队委托，不改变师承或历史代币授权。")
+		p.Notes = append(p.Notes, "只清除指定目标的委托，不改变师承或历史代币授权。")
 	}
 	if q.Action == "prepare" || q.Action == "approve" {
-		p.Notes = append(p.Notes, "仅当现有授权不足时设为 90 FT，不撤销更大的已有额度。")
+		p.Notes = append(p.Notes, "仅从零授权 90 FT；超额或不足的旧额度请先清零。")
 	}
 	rows := map[common.Address]SeatView{}
 	for _, v := range sn.Seats {
@@ -175,6 +184,8 @@ func planFor(q addrReq, ms []SeatMeta, sn Snapshot, set Settings) (deskPlan, err
 			switch {
 			case !read || v.Err != "" || v.Games < 0 || v.Stamina < 0 || v.Claimable < 0 || v.FT < 0:
 				reason = "快照不完整"
+			case !strict && (v.Approved > 90 || v.Approved < 0 || v.Approved > 0 && v.Approved+v.Claimable < sn.Fee):
+				reason = "先核实并清零异常的擂台授权"
 			case count <= 0:
 				reason = "达标或无体力"
 			case v.InQueue && (strict || q.Action == "play" && q.Rounds == 1):

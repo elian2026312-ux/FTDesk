@@ -9,6 +9,14 @@ import (
 	"time"
 )
 
+// Only a zero allowance can be replaced; a nonzero grant must cover the cash leg.
+func entryGrantOK(allow, fee, credit *big.Int) bool {
+	if allow == nil || fee == nil || credit == nil || credit.Sign() < 0 || fee.Sign() <= 0 || fee.Cmp(entryFee) > 0 || allow.Sign() < 0 || allow.Cmp(entryFee) > 0 {
+		return false
+	}
+	return allow.Sign() == 0 || allow.Cmp(gap(fee, credit)) >= 0
+}
+
 // Each instance belongs to one account, one round. Never reuse a balance from preview.
 type roundAccount struct {
 	day         int64
@@ -107,7 +115,7 @@ func (g *Game) coverCost(ctx context.Context, w *Wallet, to common.Address, data
 			return nil
 		}
 		sum := new(big.Int).Add(&r.gasUsed, need)
-		if sum.Cmp(big.NewInt(50_000_000_000_000_000)) > 0 {
+		if sum.Cmp(big.NewInt(maxGasTopUpWei)) > 0 {
 			return fmt.Errorf("本场 Gas 补差超过 0.05 DAI，停止")
 		}
 		erc, x := g.callUint(ctx, DAI, encode(selDAIBalanceOf, wordAddr(w.Address)))

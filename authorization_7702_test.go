@@ -13,7 +13,41 @@ import (
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
+	"github.com/holiman/uint256"
 )
+
+func TestRC3RevokeTwoBatches(t *testing.T) {
+	e := freshLocal(t).e
+	m, _ := e.master()
+	p := deskPlan{query: addrReq{Action: "revoke"}, Master: m.Address.Hex(), Team: common.HexToAddress("0xefa9").Hex(), confirmed: true, day: time.Now().Unix() / 86400}
+	var entries []types.SetCodeAuthorization
+	for range 25 {
+		w := throwaway7702(t)
+		p.Addrs = append(p.Addrs, w.Address.Hex())
+		auth, err := types.SignSetCode(w.Key, types.SetCodeAuthorization{ChainID: *uint256.NewInt(chainID), Nonce: 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		entries = append(entries, auth)
+	}
+	sc := scopeFor(e, p)
+	batch := func(n uint64, auth []types.SetCodeAuthorization) error {
+		tx := types.NewTx(&types.SetCodeTx{ChainID: uint256.NewInt(chainID), Nonce: n, GasTipCap: uint256.NewInt(1), GasFeeCap: uint256.NewInt(2), Gas: 1000000, Value: uint256.NewInt(0), AuthList: auth})
+		return sc.charge(context.Background(), m.Address, tx)
+	}
+	if err := batch(0, entries[:24]); err != nil {
+		t.Fatal(err)
+	}
+	if batch(1, entries[23:]) == nil || batch(0, entries[24:]) == nil {
+		t.Fatal("overlapping signers or reused sponsor nonce allowed")
+	}
+	if err := batch(1, entries[24:]); err != nil {
+		t.Fatal("disjoint second batch denied", err)
+	}
+	if batch(2, entries[:1]) == nil {
+		t.Fatal("signer reused in a third batch")
+	}
+}
 
 func throwaway7702(t *testing.T) *Wallet {
 	t.Helper()
@@ -29,7 +63,7 @@ func throwaway7702(t *testing.T) *Wallet {
 func TestEIP7702PendingGuard(t *testing.T) {
 	for _, mode := range []string{
 		"head-advanced", "head-reorg", "head-missing", "current-advanced", "current-missing", "current-reorg", "receipt-reorg-late", "receipt-only-mismatch", "current-only-mismatch",
-		"expired", "expired-during-read", "outer-failed", "row-missing", "pending", "pending-revoke", "nonce-changed", "master-pending", "foreign", "already", "partial", "bad-nonce", "changed-after-read", "nonce-missing", "nonce-max", "master-changed", "team-changed", "code-without-nonce", "orphan", "ok", "revoke-ok", "mixed",
+		"expired", "expired-during-read", "outer-failed", "row-missing", "pending", "pending-revoke", "nonce-changed", "master-pending", "foreign", "already", "partial", "bad-nonce", "changed-after-read", "nonce-missing", "nonce-max", "master-changed", "team-changed", "code-without-nonce", "orphan", "ok", "revoke-ok", "recovery-ok", "recovery-foreign", "recovery-managed", "mixed",
 	} {
 		t.Run(mode, func(t *testing.T) {
 			main := throwaway7702(t)
@@ -54,7 +88,7 @@ func TestEIP7702PendingGuard(t *testing.T) {
 			pins := make(map[common.Hash]int)
 			pending := 0
 			var h common.Hash
-			srv := testRPC(t, func(x readMsg) any {
+			handle := func(x readMsg) any {
 				var a common.Address
 				if len(x.Params) > 0 {
 					_ = json.Unmarshal(x.Params[0], &a)
@@ -90,6 +124,9 @@ func TestEIP7702PendingGuard(t *testing.T) {
 						}
 					}
 					if a == team {
+						if strings.HasPrefix(mode, "recovery-") {
+							return "0x"
+						}
 						if mode == "team-changed" && priced.Load() > 0 {
 							return "0x"
 						}
@@ -104,7 +141,7 @@ func TestEIP7702PendingGuard(t *testing.T) {
 							return hexutil.Encode(types.AddressToDelegation(common.HexToAddress("0xca77")))
 						}
 					}
-					if mode == "revoke-ok" {
+					if mode == "revoke-ok" || strings.HasPrefix(mode, "recovery-") {
 						if sent.Load() == 0 {
 							return hexutil.Encode(types.AddressToDelegation(team))
 						}
@@ -169,7 +206,7 @@ func TestEIP7702PendingGuard(t *testing.T) {
 					for i, auth := range tx.SetCodeAuthorizations() {
 						who, x := auth.Authority()
 						dst := team
-						if mode == "revoke-ok" || mode == "pending-revoke" {
+						if (mode == "revoke-ok" || strings.HasPrefix(mode, "recovery-")) || mode == "pending-revoke" {
 							dst = common.Address{}
 						}
 						if x != nil || i >= len(ws) || who != ws[i].Address || auth.Address != dst || auth.ChainID.ToBig().Cmp(big.NewInt(chainID)) != 0 {
@@ -178,7 +215,18 @@ func TestEIP7702PendingGuard(t *testing.T) {
 					}
 					h = tx.Hash()
 					return h
+				case "eth_blockNumber":
+					if sent.Load() > 0 {
+						return "0xd"
+					}
+					return "0xb"
 				case "eth_getBlockByNumber":
+					if string(x.Params[0]) == `"0xb"` {
+						return snapshotBlock{Number: 11, Hash: pre}
+					}
+					if string(x.Params[0]) == `"0xd"` {
+						return snapshotBlock{Number: 13, Hash: current}
+					}
 					if string(x.Params[0]) == `"latest"` {
 						n, bh := "0xb", pre
 						if sent.Load() > 0 {
@@ -213,16 +261,27 @@ func TestEIP7702PendingGuard(t *testing.T) {
 					t.Errorf("unexpected RPC: %s", x.Method)
 					return nil
 				}
-			})
+			}
+			srv := testRPC(t, handle)
 			defer srv.Close()
 			e := NewEngine([]string{srv.URL}, t.TempDir(), &logRing{})
 			e.ready = true
 			e.team = team.Hex()
 			kind := "delegate"
-			if mode == "pending-revoke" || mode == "revoke-ok" {
+			if mode == "pending-revoke" || (mode == "revoke-ok" || strings.HasPrefix(mode, "recovery-")) {
 				kind = "revoke"
 			}
 			p := deskPlan{query: addrReq{Action: kind}, Master: main.Address.Hex(), Team: team.Hex(), Total: len(ws), day: time.Now().Unix() / 86400}
+			if strings.HasPrefix(mode, "recovery-") {
+				e.team = ""
+				p.query.Action = "revoke"
+				p.confirmed = true
+				p.query.Recovery = team.Hex()
+				if mode == "recovery-foreign" {
+					p.Team = common.HexToAddress("0x1111").Hex()
+					p.query.Recovery = p.Team
+				}
+			}
 			for _, w := range ws {
 				p.Addrs = append(p.Addrs, w.Address.Hex())
 			}
@@ -235,6 +294,26 @@ func TestEIP7702PendingGuard(t *testing.T) {
 			if mode == "expired-during-read" {
 				p.expires = time.Now().Add(150 * time.Millisecond)
 			}
+			if mode == "recovery-managed" {
+				peer := testRPC(t, func(x readMsg) any {
+					if x.Method == "eth_sendRawTransaction" {
+						t.Error("sent to witness")
+						return nil
+					}
+					return handle(x)
+				})
+				defer peer.Close()
+				e.ch.rpcs = append(e.ch.rpcs, peer.URL)
+				e.ch.managed = true
+				keys := []string{hexutil.Encode(crypto.FromECDSA(main.Key))}
+				for _, w := range ws {
+					keys = append(keys, hexutil.Encode(crypto.FromECDSA(w.Key)))
+				}
+				if err := e.v.Create(t.Name(), "", 0, keys, "test"); err != nil {
+					t.Fatal(err)
+				}
+				ctx = context.WithValue(ctx, scopeKey{}, scopeFor(e, p))
+			}
 			err := e.teamWork(ctx, j, p, ws, main)
 			srv.Close()
 			switch mode {
@@ -246,7 +325,11 @@ func TestEIP7702PendingGuard(t *testing.T) {
 				if err != nil || sent.Load() != 0 || j.Done != 24 {
 					t.Errorf("already: %v sends=%d done=%d", err, sent.Load(), j.Done)
 				}
-			case "ok", "revoke-ok", "mixed":
+			case "recovery-managed":
+				if err != nil || sent.Load() != 1 || j.Done != 24 || pins[current] < 51 || pins[mined] < 51 {
+					t.Fatalf("detached managed recovery err=%v sends=%d done=%d", err, sent.Load(), j.Done)
+				}
+			case "ok", "revoke-ok", "recovery-ok", "mixed":
 				// Each snapshot: team code plus code and confirmed nonce for all 25 accounts.
 				if pins[pre] != 2*51 || pins[mined] != 51 || pins[current] != 51 || pending != 3*25+1 || postCurrent.Load() != 1 {
 					t.Errorf("unbound state: before=%d receipt=%d current=%d pending=%d", pins[pre], pins[mined], pins[current], pending)

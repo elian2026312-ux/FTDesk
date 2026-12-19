@@ -64,7 +64,7 @@ func callParts(x readMsg) (common.Address, []byte) {
 	return q.To, common.FromHex(q.Input)
 }
 func TestTwoRacesWallet90(t *testing.T) {
-	for _, mode := range []string{"normal", "funded", "disagree", "stale", "expensive", "missingQuote", "badEstimate", "approve", "lower-fee", "above-fee"} {
+	for _, mode := range []string{"normal", "funded", "disagree", "stale", "expensive", "missingQuote", "badEstimate", "approve", "partial-grant", "exact-grant", "lower-fee", "above-fee"} {
 		t.Run(mode, func(t *testing.T) {
 			s := freshLocal(t)
 			e := s.e
@@ -83,6 +83,12 @@ func TestTwoRacesWallet90(t *testing.T) {
 				}
 			}
 			allow := big18(90)
+			if mode == "partial-grant" {
+				allow = new(big.Int).Sub(big18(75), big.NewInt(1))
+			}
+			if mode == "exact-grant" {
+				allow = big18(75)
+			}
 			if mode == "approve" {
 				allow = big18(0)
 			}
@@ -253,7 +259,11 @@ func TestTwoRacesWallet90(t *testing.T) {
 				if err != nil || games != 2 || fmt.Sprint(ft) != want || cash.Cmp(big18(25)) != 0 {
 					t.Error("wallet target is 90 even if this game's price is lower", err, ft)
 				}
-			case "normal", "approve":
+			case "partial-grant":
+				if err == nil || games != 0 || len(ft) != 0 || gasSends != 0 || approvals != 0 {
+					t.Fatal("partial grant must be rejected before any transfer or approval")
+				}
+			case "normal", "approve", "exact-grant":
 				if err != nil || games != 2 || fmt.Sprint(ft) != "[50 75]" || gasSends < 1 || gasSends > 2 || mode == "approve" && approvals != 1 {
 					t.Error("wrong topups or games", err)
 				}
@@ -291,7 +301,7 @@ func TestNoBlindRebroadcast(t *testing.T) {
 		t.Errorf("ambiguous response: %v, attempts: %d", err, calls)
 	}
 }
-func TestCLITargetDoesNotStack(t *testing.T) {
+func TestWebTargetDoesNotStack(t *testing.T) {
 	s := freshLocal(t)
 	e := s.e
 	m, _ := e.master()
@@ -338,10 +348,14 @@ func TestCLITargetDoesNotStack(t *testing.T) {
 		return nil
 	})
 	defer srv.Close()
-	g := NewGame(NewChain([]string{srv.URL}, chainID))
-	runFundFT(context.Background(), g, []*Wallet{w, w}, m, 90, false)
+	e.g = NewGame(NewChain([]string{srv.URL}, chainID))
+	for i := 0; i < 2; i++ {
+		if err := e.operate(context.Background(), addrReq{Action: "fund", FT: 90}, m, w, i); err != nil {
+			t.Fatal(err)
+		}
+	}
 	srv.Close()
 	if fmt.Sprint(sent) != "[50]" {
-		t.Fatal("CLI overfund", sent)
+		t.Fatal("web overfund", sent)
 	}
 }

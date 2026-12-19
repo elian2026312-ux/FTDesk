@@ -5,6 +5,7 @@ import (
 	"crypto/cipher"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -14,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/crypto"
@@ -38,6 +40,7 @@ type secretSeat struct {
 }
 
 type secretBlob struct {
+	Used     reserved     `json:"used"`
 	Mnemonic string       `json:"mnemonic,omitempty"`
 	Seats    []secretSeat `json:"seats"`
 }
@@ -122,11 +125,19 @@ func (v *Vault) Wallet(addr common.Address) (*Wallet, bool) {
 }
 
 func (v *Vault) deriveKey(pw string, f *vaultFile, salt []byte) ([]byte, error) {
+	if f.Version != 2 || f.N != 1<<15 || f.R != 8 || f.P != 1 || len(salt) != 16 {
+		return nil, errors.New("仅支持 RC3 密钥库，旧库未改写。请保留原备份，在新目录导入")
+	}
 	return scrypt.Key([]byte(pw), salt, f.N, f.R, f.P, 32)
 }
 
 func (v *Vault) seal() error {
 	plain, err := json.Marshal(v.secrets)
+	if err != nil {
+		return err
+	}
+	defer clear(plain)
+	aad, err := json.Marshal(v.file.Public)
 	if err != nil {
 		return err
 	}
@@ -143,7 +154,7 @@ func (v *Vault) seal() error {
 		return err
 	}
 	v.file.Nonce = hex.EncodeToString(nonce)
-	v.file.Cipher = hex.EncodeToString(gcm.Seal(nil, nonce, plain, nil))
+	v.file.Cipher = hex.EncodeToString(gcm.Seal(nil, nonce, plain, aad))
 	return v.persist()
 }
 
@@ -226,14 +237,14 @@ func (v *Vault) Create(password, mnemonic string, count int, keys []string, labe
 	if err := v.current(); err != nil {
 		return err
 	}
-	if len(password) < 8 {
-		return errors.New("密码至少 8 位")
+	if utf8.RuneCountInString(strings.TrimSpace(password)) < 12 {
+		return errors.New("密码至少 12 个字符")
 	}
 	salt := make([]byte, 16)
 	if _, err := rand.Read(salt); err != nil {
 		return err
 	}
-	f := &vaultFile{Version: 1, N: 1 << 15, R: 8, P: 1, Salt: hex.EncodeToString(salt)}
+	f := &vaultFile{Version: 2, N: 1 << 15, R: 8, P: 1, Salt: hex.EncodeToString(salt)}
 	key, err := v.deriveKey(password, f, salt)
 	if err != nil {
 		return err
@@ -362,21 +373,30 @@ func (v *Vault) Unlock(password string) error {
 	}
 	blk, _ := aes.NewCipher(key)
 	gcm, _ := cipher.NewGCM(blk)
-	nonce, _ := hex.DecodeString(v.file.Nonce)
-	ct, _ := hex.DecodeString(v.file.Cipher)
-	if len(nonce) != gcm.NonceSize() {
+	nonce, x := hex.DecodeString(v.file.Nonce)
+	ct, y := hex.DecodeString(v.file.Cipher)
+	if x != nil || y != nil || len(ct) < gcm.Overhead() || len(nonce) != gcm.NonceSize() {
+		clear(key)
 		return errors.New("密钥文件格式错误")
 	}
-	plain, err := gcm.Open(nil, nonce, ct, nil)
+	aad, err := json.Marshal(v.file.Public)
 	if err != nil {
-		return errors.New("密码错误")
+		return err
 	}
+	plain, err := gcm.Open(nil, nonce, ct, aad)
+	if err != nil {
+		clear(key)
+		return errors.New("密码错误或名册完整性校验失败")
+	}
+	defer clear(plain)
 	var s secretBlob
 	if err := json.Unmarshal(plain, &s); err != nil {
+		clear(key)
 		return err
 	}
 	v.key, v.secrets = key, &s
 	if err := v.rebuildWallets(); err != nil {
+		clear(key)
 		v.key, v.secrets, v.wallets = nil, nil, nil
 		return err
 	}
@@ -539,4 +559,29 @@ func PreviewMnemonic(mnemonic string) (string, error) {
 		return "", err
 	}
 	return crypto.PubkeyToAddress(pk.PublicKey).Hex(), nil
+}
+
+// Reauthenticate without replacing live signers or refreshing an unrelated job.
+func (v *Vault) recheckPassword(pw string) error {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.file == nil || v.key == nil || pw == "" {
+		return errors.New("请再次输入本机密钥库密码")
+	}
+	if err := v.current(); err != nil {
+		return err
+	}
+	salt, err := hex.DecodeString(v.file.Salt)
+	if err != nil {
+		return errors.New("密钥库异常")
+	}
+	k, err := v.deriveKey(pw, v.file, salt)
+	if err != nil {
+		return err
+	}
+	defer clear(k)
+	if subtle.ConstantTimeCompare(k, v.key) != 1 {
+		return errors.New("密码错误，确认单作废")
+	}
+	return nil
 }

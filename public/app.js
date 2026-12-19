@@ -5,13 +5,15 @@
     { esc, f, small } = UI;
   const zero = "0x" + "0".repeat(40),
     stamp = (n) => new Date(n * 1000).toLocaleTimeString("zh-CN", { hour12: false });
-  const url = new URL(location.href),
-    tok = url.searchParams.get("t");
-  if (tok) {
-    sessionStorage.setItem("tok", tok);
-    history.replaceState(null, "", url.pathname);
-  }
-  const token = sessionStorage.getItem("tok") || "";
+  let token = new URLSearchParams(location.hash.slice(1)).get("start") || "";
+  history.replaceState(null, "", location.pathname);
+  // A reload must never recover a wallet session from Web Storage.
+  addEventListener("beforeunload", (e) => {
+    if (state?.job || (state && !state.locked)) {
+      e.preventDefault();
+      e.returnValue = true;
+    }
+  });
   let state,
     rows = [],
     groups = [],
@@ -51,9 +53,22 @@
       init.headers["Content-Type"] = "application/json";
       init.body = JSON.stringify(body);
     }
-    const r = await fetch("/api/" + route, init),
-      j = await r.json();
+    const r = await fetch("/api/" + route, init);
+    if (r.status === 401) throw Error("会话已失效");
+    const j = await r.json();
     if (!r.ok || !j.ok) throw Error(j.error || "请求失败");
+    if (["session", "unlock", "lock"].includes(route)) {
+      if (!j.data?.session) throw Error("本地会话更新失败");
+      token = j.data.session;
+      if (route === "lock") {
+        sets.play.clear();
+        sets.setup.clear();
+        memory.clear();
+        sig = "";
+        logs.length = 0;
+        $("#log").textContent = "";
+      }
+    }
     return j.data;
   }
   async function act(route, body, success) {
@@ -83,21 +98,10 @@
     window.scrollTo(0, 0);
   }
   $$("[data-tab]").forEach((b) => (b.onclick = () => switchTab(b.dataset.tab)));
+  const memory = new Map();
   const store = {
-    get(k, fallback) {
-      try {
-        return JSON.parse(localStorage.getItem("ft2:" + k)) ?? fallback;
-      } catch {
-        return fallback;
-      }
-    },
-    set(k, v) {
-      try {
-        localStorage.setItem("ft2:" + k, JSON.stringify(v));
-      } catch {
-        toast("无法保存浏览器偏好", true);
-      }
-    },
+    get: (key, fallback) => memory.get(key) ?? fallback,
+    set: (key, value) => memory.set(key, value),
   };
   function showLogs() {
     if (paused) return;
@@ -124,6 +128,7 @@
     $("#logCount").textContent = "已清屏";
   };
   $("#export").onclick = () => {
+    if (!confirm("日志可能包含地址、交易记录和余额。仅供本机核对，请勿转发。")) return;
     const a = document.createElement("a");
     a.href = URL.createObjectURL(new Blob([logs.join("\n")], { type: "text/plain" }));
     a.download = "FT-session.txt";
@@ -188,9 +193,7 @@
       }
     }
     if (strict) $("#size").value = 24;
-    const a = rows.filter(
-      (x) => sets.play.has(x.address) && (state?.settings.masterPlay || x.kind !== "master"),
-    );
+    const a = rows.filter((x) => sets.play.has(x.address) && (state?.settings.masterPlay || x.kind !== "master"));
     const limit = a.length * rounds * 90;
     const subs = a.filter((s) => s.kind !== "master");
     const first = subs.every((s) => Number.isFinite(s.ft) && s.ft >= 0 && !s.err)
@@ -371,9 +374,7 @@
           `<tr><td>${esc(s.label)}</td>${["claimable", "lineage", "sectPay", "vest", "stipend", "mine", "banners", "active"].map((k) => `<td>${f(s[k])}</td>`).join("")}</tr>`,
       )
       .join("");
-    $("#imports").innerHTML = rows
-      .map((s) => kv(s.index < 0 ? "单独导入" : "i = " + s.index, s.address))
-      .join("");
+    $("#imports").innerHTML = rows.map((s) => kv(s.index < 0 ? "单独导入" : "i = " + s.index, s.address)).join("");
     $("#contracts").innerHTML = Object.entries({ ...state.contracts, 主号: m?.address, 委托目标: state.team })
       .map(([key, v]) => kv(key, v))
       .join("");
@@ -382,17 +383,13 @@
   function metrics() {
     const s = state.snap,
       m = rows.find((x) => x.kind === "master");
-    const sum = (k) =>
-      rows.length && rows.every((x) => x[k] >= 0) ? rows.reduce((a, v) => a + v[k], 0) : null;
+    const sum = (k) => (rows.length && rows.every((x) => x[k] >= 0) ? rows.reduce((a, v) => a + v[k], 0) : null);
     const values = [
       ["主号 FT", f(m?.ft)],
       ["主号 Gas · DAI", f(m?.dai)],
       ["当前局", s.gameId || "—"],
       ["已入座", (s.waiting || "—") + "/24"],
-      [
-        "可领 FT · 已知",
-        rows.some((x) => x.claimable >= 0) ? f(rows.reduce((n, x) => n + UI.pay(x), 0)) : "—",
-      ],
+      ["可领 FT · 已知", rows.some((x) => x.claimable >= 0) ? f(rows.reduce((n, x) => n + UI.pay(x), 0)) : "—"],
       ["全队 FT", f(sum("ft"))],
       ["全队 DAI", f(sum("dai"))],
       ["今日总场", f(sum("games"))],
@@ -408,24 +405,20 @@
     const left = Math.max(0, Math.round((s.resetIn || 0) - (Date.now() / 1000 - s.updated)));
     $("#reset").textContent = s.ready
       ? "体力重置 " +
-        [Math.floor(left / 3600), Math.floor((left % 3600) / 60)]
-          .map((n) => String(n).padStart(2, "0"))
-          .join(":")
+        [Math.floor(left / 3600), Math.floor((left % 3600) / 60)].map((n) => String(n).padStart(2, "0")).join(":")
       : "正在读取区块";
     $("#masterTag").textContent = "主号 " + small(m?.address);
     $("#block").textContent = s.ready ? "区块 " + f(s.block, 0) : s.err ? "链未连通" : "连接中";
   }
   function buttons() {
     const busy = !connected || waiting || !!state?.job;
-    const locked = state?.locked;
+    const locked = !state || state.locked || state.readOnly;
     const strict = $("#mode").value === "together";
     $$("[data-action]").forEach((b) => (b.disabled = busy || b.hasAttribute("data-inactive")));
     if (strict) {
       $$("[data-action=play][data-one]").forEach((b) => (b.disabled = true));
       const incomplete =
-        sets.play.size !== 24 ||
-        !state?.team ||
-        rows.some((s) => sets.play.has(s.address) && s.kind === "master");
+        sets.play.size !== 24 || !state?.team || rows.some((s) => sets.play.has(s.address) && s.kind === "master");
       if (incomplete) {
         $("#btnRun").disabled = true;
         $("#btnAuto").disabled = true;
@@ -433,21 +426,31 @@
     }
     $$("[data-edit]").forEach((b) => (b.disabled = busy || locked));
     for (const id of ["saveSettings", "checkTeam", "detach", "masterPlay"])
-      $("#" + id).disabled = busy;
+      $("#" + id).disabled = busy || state?.readOnly || (locked && ["checkTeam", "detach"].includes(id));
+    $$("[data-refresh]").forEach((b) => (b.disabled = waiting || !!state?.offline || !connected));
     $("#derive").disabled = busy || locked || !state?.hasMnemonic;
-    $("#reloadVault").disabled = busy || !locked;
+    $("#reloadVault").disabled = busy || !locked || state?.readOnly;
     $("#lockNow").disabled = busy || locked;
     $("#execute").disabled = busy || locked || !plan?.ticket;
   }
   function render() {
     const s = state,
       j = s.job;
-    $("#offline").hidden = !s.snap.err;
+    $("#securityMode").textContent = s.offline
+      ? "RC3 · 离线只读 · 不连接节点"
+      : s.readOnly
+        ? "RC3 · 只读 · 禁止解锁、签名和广播"
+        : "RC3 · 实付模式 · 一次确认授权整批，主号可能代付";
+    $("#securityMode").className = s.readOnly ? "mint" : "warn";
+    $("#limits").textContent = s.readOnly
+      ? "切换模式须退出后重新启动。启动链接只用一次，请勿刷新或转发。"
+      : `${s.used} · 无任务时空闲 5 分钟锁定。不要刷新或关闭任务页。`;
+    $("#offline").hidden = !s.snap.err || s.offline || (s.locked && s.snap.err.includes("已锁定"));
     $("#offline").textContent = s.snap.err ? "链上连接异常，余额可能过期。请刷新后再操作。" : "";
     $("#lock").textContent = s.exists ? (s.locked ? "已锁定" : "已解锁") : "未导入";
     $("#lock").className = "chip " + (s.locked ? "warn" : "mint");
     $("#gate").hidden = !s.locked;
-    $("#unlock").hidden = !s.exists;
+    $("#unlock").hidden = !s.exists || s.readOnly;
     $("#gateLabel").textContent = s.exists ? "密钥库已锁定" : "尚未导入账号";
     $("#vaultPath").textContent = s.vaultPath;
     $("#masterPlay").checked = s.settings.masterPlay;
@@ -473,13 +476,21 @@
     buttons();
   }
   async function poll() {
+    if (!token) return;
+    if (waiting) return;
     if (polling) {
       retry = true;
       return;
     }
     polling = true;
+    const requestToken = token;
     try {
-      state = await api("state?since=" + logSeq);
+      const next = await api("state?since=" + logSeq);
+      if (requestToken !== token) {
+        retry = true;
+        return;
+      }
+      state = next;
       connected = true;
       if (state.logs?.length || !logSeq) {
         logs.push(...(state.logs || []).map((x) => x.msg.replace(/([?&]t=)[^\s]+/g, "$1***")));
@@ -489,7 +500,34 @@
       logSeq = state.logSeq;
       render();
     } catch (err) {
+      if (requestToken !== token || waiting) {
+        retry = true;
+        return;
+      }
       connected = false;
+      if (err.message.includes("失效")) {
+        token = "";
+        plan = null;
+        mutation = null;
+        state = null;
+        rows = [];
+        groups = [];
+        anchor = {};
+        drag = lastTeam = null;
+        sig = last = "";
+        sets.play.clear();
+        sets.setup.clear();
+        memory.clear();
+        logs.length = 0;
+        clearTimeout(timer);
+        $$("input").forEach((el) => (el.value = ""));
+        // Discard the entire view, including hidden tabs, account attributes and dialogs.
+        const notice = document.createElement("main");
+        notice.setAttribute("role", "alert");
+        notice.textContent = "会话已失效 · 已清空本页。请先核实任务和交易状态，再从本机重启。";
+        document.body.replaceChildren(notice);
+        return;
+      }
       $("#offline").hidden = false;
       $("#offline").textContent = "无法获取本机状态：" + err.message;
       $("#lock").textContent = "连接失败";
@@ -558,13 +596,37 @@
       persist();
     }
   };
+  let mutation;
+  function recheck(title, route, body, success) {
+    if (!state || state.locked || waiting || state.job) return;
+    mutation = { route, body, success };
+    $("#metaTitle").textContent = title;
+    $("#metaTarget").textContent = body.address || state.team;
+    $("#metaPw").value = "";
+    $("#metadataDialog").showModal();
+    $("#metaCancel").focus();
+  }
+  $("#metaCancel").onclick = () => $("#metadataDialog").close();
+  $("#metadataDialog").onclose = () => {
+    mutation = null;
+    $("#metaPw").value = "";
+  };
+  $("#metaOK").onclick = () => {
+    const password = $("#metaPw").value;
+    if (!mutation || !password) return;
+    const { route, body, success } = mutation;
+    mutation = null;
+    $("#metaPw").value = "";
+    $("#metadataDialog").close();
+    act(route, { ...body, password }, success);
+  };
   $("#checkTeam").onclick = () => {
     const address = $("#teamAddress").value.trim();
     if (!address) return toast("输入本版 FTTeam 地址", true);
-    act("check-team", { address }, "合约与主号核验通过");
+    recheck("核验并载入队伍", "check-team", { address }, "合约与主号核验通过");
   };
   $("#detach").onclick = () => {
-    if (confirm("断开只移除本机配置，不会撤销链上委托。继续？")) act("check-team", { address: "" }, "已断开");
+    if (state?.team) recheck("断开本机队伍 · 不会撤销链上权限", "check-team", { address: "" }, "已断开");
   };
   $("#stop").onclick = async () => {
     try {
@@ -575,7 +637,12 @@
       toast(e.message, true);
     }
   };
-  $$("[data-refresh]").forEach((b) => (b.onclick = () => act("refresh", {}, "正在刷新余额、师父及委托状态")));
+  $$("[data-refresh]").forEach(
+    (b) =>
+      (b.onclick = () =>
+        (!state?.locked || confirm("刷新会把本库地址发送给 RPC 节点，继续？")) &&
+        act("refresh", {}, "正在刷新余额、师父及委托状态")),
+  );
   $("#topUp").onchange = estimate;
   $("#autoGas").onchange = estimate;
   $("#autoClaim").onchange = () => {
@@ -608,7 +675,13 @@
         prompt("输入“删除”确认移除 " + who) !== "删除")
     )
       return;
-    act("seat/" + d.edit, { address, label }, "账号设置已更新");
+    if (d.edit === "rename") return act("seat/rename", { address, label }, "名称已更新");
+    recheck(
+      d.edit === "remove" ? "移除本地账号" : "设为补款与归集主号",
+      "seat/" + d.edit,
+      { address },
+      "账号设置已更新",
+    );
   }
   async function preview(d) {
     if (!state || waiting || state.job) return;
@@ -618,12 +691,13 @@
       playing = team || action === "play" || action === "rotate",
       strict = team || (playing && $("#mode").value === "together"),
       masterOnly = action === "clearTeam" || action === "deploy";
-    const list = one
-      ? [rows[+d.one]]
-      : rows.filter((s) => ("all" in d ? s.kind !== "master" : sets[tab]?.has(s.address)));
+    const list = one ? [rows[+d.one]] : rows.filter((s) => sets[tab]?.has(s.address));
     if (!list.length && !masterOnly) return toast("请先勾选账号", true);
+    const recovery = "recover" in d ? $("#recoveryAddress").value.trim() : "";
+    if ("recover" in d && !/^0x[0-9a-fA-F]{40}$/.test(recovery)) return toast("核对并输入原队伍的完整地址", true);
     const req = {
       action,
+      recovery,
       addrs: masterOnly ? [] : list.map((s) => s.address),
       rounds: one || team ? 1 : action === "rotate" ? +$("#goal").value : rounds,
       size: strict ? 24 : +$("#size").value,
@@ -647,7 +721,9 @@
       $("#title").textContent = (p.ticket ? "确认 · " : "只读预览 · ") + p.title;
       const lines = p.addrs.map((a, i) => `${a} ${p.fee ? " × " + p.counts[i] + " 场" : ""}`);
       $("#summary").innerHTML =
-        `<strong>${p.addrs.length} 个账号${p.fee ? " · 最多 " + p.total + " 场 · 累计上限 " + f(p.fee, 0) + " FT（非预存）" : ""}</strong><p>主号：${esc(p.master)}</p>${p.team ? "<p>队伍：" + esc(p.team) + "</p>" : ""}<ul>${(p.notes || []).map((n) => `<li>${esc(n)}</li>`).join("")}</ul><details open><summary>执行地址 · ${p.addrs.length}</summary><pre>${esc(lines.join("\n"))}</pre></details>${p.skips?.length ? `<details><summary>将跳过 ${p.skips.length} 个账号</summary><pre>${esc(p.skips.join("\n"))}</pre></details>` : ""}<p class="${p.ticket ? "warn" : "mint"}">${p.ticket ? "真实链上交易，Gas 另计。仅 60 秒内有效。停止不能撤回已广播交易。" : "当前为预览，未签名。请在本机解锁后重新预览。"}</p>`;
+        `<strong>${p.addrs.length} 个账号${p.fee ? " · 最多 " + p.total + " 场 · 累计上限 " + f(p.fee, 0) + " FT（非预存）" : ""}</strong><p>主号：${esc(p.master)}</p>${p.team ? "<p>队伍：" + esc(p.team) + "</p>" : ""}<ul>${(p.notes || []).map((n) => `<li>${esc(n)}</li>`).join("")}</ul><details open><summary>执行地址 · ${p.addrs.length}</summary><pre>${esc(lines.join("\n"))}</pre></details>${p.skips?.length ? `<details><summary>将跳过 ${p.skips.length} 个账号</summary><pre>${esc(p.skips.join("\n"))}</pre></details>` : ""}<p class="${p.ticket ? "warn" : "mint"}">${p.ticket ? "真实链上交易，Gas 另计。仅 60 秒内有效。停止不能撤回已广播交易。" : "仅供预览，未签名。只读或暂停的功能无法执行。"}</p>`;
+      $("#authorizationPassword").value = "";
+      $("#authBox").hidden = !p.ticket;
       $("#execute").hidden = !p.ticket;
       $("#cancel").textContent = p.ticket ? "取消" : "关闭";
       $("#confirmBox").showModal();
@@ -661,6 +737,8 @@
   }
   $("#cancel").onclick = () => $("#confirmBox").close();
   $("#confirmBox").onclose = () => {
+    $("#authorizationPassword").value = "";
+    $("#summary").textContent = "";
     const ticket = plan?.ticket;
     plan = null;
     buttons();
@@ -668,10 +746,13 @@
   };
   $("#execute").onclick = async () => {
     if (!plan?.ticket || waiting || state?.locked) return;
-    const ticket = plan.ticket;
+    const ticket = plan.ticket,
+      password = $("#authorizationPassword").value;
+    if (!password) return $("#authorizationPassword").focus();
+    $("#authorizationPassword").value = "";
     plan = null;
     $("#confirmBox").close();
-    await act("execute", { ticket }, "已提交本地任务，请查看执行日志");
+    await act("execute", { ticket, password }, "已提交本地任务，请查看执行日志");
   };
   document.addEventListener("click", async (ev) => {
     const b = ev.target.closest("button");
@@ -689,6 +770,17 @@
     }
   });
   buttons();
-  poll();
-  setInterval(poll, 2500);
+  (async () => {
+    try {
+      if (!token) throw Error("请用本机刚启动时的入口，勿重复打开或刷新。关闭页面不会停止任务。");
+      await api("session", {});
+      await poll();
+      setInterval(() => {
+        if (token) poll();
+      }, 2500);
+    } catch (e) {
+      token = "";
+      $("#securityMode").textContent = e.message;
+    }
+  })();
 })();

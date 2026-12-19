@@ -24,7 +24,7 @@ func TestLocalPreviewToRound(t *testing.T) {
 	var mu sync.Mutex
 	games, joins := int64(0), 0
 	var receipts = make(map[common.Hash]*types.Receipt)
-	srv := testRPC(t, func(in readMsg) any {
+	handle := func(in readMsg) any {
 		mu.Lock()
 		defer mu.Unlock()
 		var out any = "0x0"
@@ -33,8 +33,17 @@ func TestLocalPreviewToRound(t *testing.T) {
 			out = hexutil.EncodeUint64(chainID)
 		case "eth_getBalance":
 			out = "0xde0b6b3a7640000"
+		case "eth_getBlockByNumber":
+			out = snapshotBlock{Number: 10, Hash: common.HexToHash("0xab")}
+		case "eth_blockNumber":
+			out = "0xa"
 		case "eth_getCode":
+			var id common.Address
+			json.Unmarshal(in.Params[0], &id)
 			out = "0x"
+			if id == Arena || id == FT {
+				out = "0x01"
+			}
 		case "eth_gasPrice":
 			out = "0x2cb417800"
 		case "eth_estimateGas":
@@ -89,9 +98,19 @@ func TestLocalPreviewToRound(t *testing.T) {
 			t.Errorf("unexpected RPC %s", in.Method)
 		}
 		return out
-	})
+	}
+	srv := testRPC(t, handle)
 	defer srv.Close()
-	e.ch = NewChain([]string{srv.URL}, chainID)
+	peer := testRPC(t, func(in readMsg) any {
+		if in.Method == "eth_sendRawTransaction" {
+			t.Error("sent to witness")
+			return nil
+		}
+		return handle(in)
+	})
+	defer peer.Close()
+	e.ch = NewChain([]string{srv.URL, peer.URL}, chainID)
+	e.ch.managed = true
 	e.g = NewGame(e.ch)
 	e.g.day0 = big.NewInt(1)
 	e.ready = true
@@ -102,7 +121,7 @@ func TestLocalPreviewToRound(t *testing.T) {
 	if r := hit(s, "preview", q); r.Code != 200 || s.pending.Total != 2 {
 		t.Fatal(r.Code)
 	}
-	body := fmt.Sprintf(`{"ticket":%q}`, s.pending.Ticket)
+	body := fmt.Sprintf(`{"ticket":%q,"password":%q}`, s.pending.Ticket, t.Name())
 	if r := hit(s, "execute", body); r.Code != 200 {
 		t.Fatal(r.Code, r.Body.String())
 	}
@@ -124,5 +143,9 @@ func TestLocalPreviewToRound(t *testing.T) {
 	if joins != 2 || games != 2 || len(receipts) != 2 {
 		t.Fatalf("got %d joins, %d games, %d receipts", joins, games, len(receipts))
 	}
-	t.Log("local only: exact sender, target and 2 distinct receipts; reused ticket denied")
+	v := NewVault(e.v.path)
+	if err := v.Unlock(t.Name()); err != nil || v.secrets.Used.FT != whole(180).String() {
+		t.Fatal("daily reservation did not survive reload")
+	}
+	t.Log("local only: two nodes, exact sender, target and 2 distinct receipts; reused ticket denied")
 }

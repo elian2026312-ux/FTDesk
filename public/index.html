@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
     <meta name="color-scheme" content="dark" />
-    <title>凌烟阁决 · 战队控制台 · RC2 源码版</title>
+    <title>凌烟阁决 · 战队控制台 · RC3 源码版</title>
     <link rel="icon" href="data:," />
     <link rel="stylesheet" href="app.css" />
   </head>
@@ -26,21 +26,22 @@
           >
         </nav>
         <div class="chips">
-          <span class="chip mint">RC2 · FT · 6714</span><span id="masterTag" class="chip">主号 —</span
+          <span class="chip mint">RC3 · FT · 6714</span><span id="masterTag" class="chip">主号 —</span
           ><span class="chip" id="block">连接中</span><span class="chip" id="lock">—</span>
         </div>
       </div>
     </header>
     <div class="shell">
       <main>
+        <div class="panel compact" aria-live="polite"><b id="securityMode">正在验证本机入口…</b><p id="limits" class="dim"></p></div>
         <div id="offline" hidden class="warning"></div>
         <div id="gate" class="panel compact row" hidden>
-          <b id="gateLabel">密钥库已锁定</b><span class="dim grow">可查看余额和预览计划，未解锁不签名。</span>
+          <b id="gateLabel">密钥库已锁定</b><span class="dim grow">锁定时不自动查询。手动刷新会把地址发给节点。</span>
           <form id="unlock">
             <input
               id="pw"
               type="password"
-              autocomplete="current-password"
+              autocomplete="off"
               aria-label="本机密钥库密码"
               placeholder="密钥库密码"
             /><button class="plain" type="submit">解锁</button>
@@ -83,8 +84,8 @@
                 </select></label
               ><label><input type="checkbox" id="autoClaim" /> 自动领奖</label
               ><label><input type="checkbox" id="autoSweep" /> 收尾归集 FT</label
-              ><label><input type="checkbox" id="topUp" checked /> 主号逐局补至 90 FT</label>
-              <label><input type="checkbox" id="autoGas" checked /> 按需补 Gas</label>
+              ><label><input type="checkbox" id="topUp" /> 主号逐局补至 90 FT</label>
+              <label><input type="checkbox" id="autoGas" /> 按需补 Gas</label>
             </div>
             <div id="estimate" class="foot"></div>
             <details>
@@ -199,7 +200,7 @@
               <h2>密钥库与账号</h2>
               <button id="lockNow">立即上锁</button>
             </div>
-            <p>助记词、私钥仅在本机终端隐藏输入，网页不接收。导入前先上锁，完成后重新读取。</p>
+            <p>助记词、私钥仅在本机终端隐藏输入，网页不接收。导入前先上锁，完成后重新读取。RC3 仅接受新版库，勿覆盖旧数据。</p>
             <details id="pathHelp">
               <summary>密钥保存在哪里</summary>
               <p>当前实际路径</p>
@@ -211,7 +212,7 @@
             </details>
             <details id="importHelp">
               <summary>从终端启动、导入账号</summary>
-              <p>Mac 在编译输出文件夹打开终端，执行以下命令导入；正常启动不加 -import。</p>
+              <p>Mac 在编译输出文件夹打开终端，执行以下命令导入；默认只读，-offline 禁止连接节点。-live 可实付，执行整批前再次验密。</p>
               <code>./funtang-bot -import</code>
               <p>
                 Windows 使用相应 Windows 编译版，运行 .\funtang-bot.exe
@@ -275,7 +276,7 @@
                 aria-label="队伍合约地址"
                 id="teamAddress"
               /><button id="checkTeam">校验并载入</button><button id="detach">断开</button
-              ><button data-action="deploy">部署新队伍 · V2</button>
+              >
               <button data-action="clearTeam">清除主号补差授权</button>
             </div>
             <div id="contracts"></div>
@@ -328,16 +329,17 @@
             </div>
             <p class="dim">未绑定的小号永久拜主号，已绑定不改。独立钱包模式下每个账号自行支付 Gas。</p>
             <div class="row">
-              <button data-action="delegate">① 7702 委托选中</button
-              ><button data-action="delegate" data-all>7702 委托全部小号</button
-              ><button class="danger" data-action="revoke">撤销选中 7702 委托</button>
+              <button data-action="clearArena">清零选中账号的擂台 FT 额度</button>
+              <button class="danger" data-action="revoke">撤销选中 7702 委托</button>
             </div>
-            <p id="notice7702">主号付 Gas，小号各自入场。7702 委托会持续生效，报名失败、移出名册或断开连接都不会撤销。委托或撤销后，请刷新逐号核对。</p>
+            <details><summary>独立回收 · 无法载入原队伍时使用</summary>
+            <p>从自己的记录和链上信息核对旧目标，填完整地址。只允许解除指向该地址的委托，或将主号对它的 FT 额度设为零。两项须分别确认，清除擂台额度另办。任何信息不符都应停止。</p>
+            <div class="row"><input id="recoveryAddress" class="grow" placeholder="原队伍完整地址 0x…" autocomplete="off" aria-label="原队伍完整地址" /></div>
+            <div class="row"><button data-action="revoke" data-recover>撤销选中小号的旧委托</button><button data-action="clearTeam" data-recover>主号对旧地址的额度清零</button></div>
+            </details><p id="notice7702">本版暂停新部署、新增委托和入册，既有 V2 可核验使用。主号付 Gas，小号各自入场。7702 委托会持续生效，报名失败、移出名册或断开连接都不会撤销。委托或撤销后，请刷新逐号核对。</p>
             <div class="row">
-              <button data-action="enroll">② 选中加入名册</button
-              ><button data-action="enroll" data-all>全部小号入册</button
-              ><button data-action="drop">移出名册</button
-              ><button data-action="teamPlay" class="accent">③ 等齐打 · 24 席一场</button>
+              <button data-action="drop">移出名册</button
+              ><button data-action="teamPlay" class="accent">等齐打 · 24 席一场</button>
             </div>
             <p class="dim">
               此快捷入口需恰好选中 24 个已委托并入册的小号，使用跑局页的 FT
@@ -367,11 +369,15 @@
         <span class="chip">Anubis 主网</span>
       </div>
       <div id="summary"></div>
+      <label id="authBox" hidden>再次输入本机密钥库密码
+        <input id="authorizationPassword" type="password" autocomplete="off" placeholder="仅确认本次操作" />
+      </label>
       <div class="row">
         <button id="cancel">取消</button
         ><button id="execute" class="danger grow" disabled>确认真实交易</button>
       </div>
     </dialog>
+    <dialog id="metadataDialog"><h2 id="metaTitle"></h2><p id="metaTarget"></p><input id="metaPw" type="password" autocomplete="off" aria-label="密钥库密码验证" placeholder="再次输入密钥库密码" /><div class="row"><button id="metaCancel">取消</button><button id="metaOK" class="danger">确认本地变更</button></div></dialog>
     <div id="toast" role="status" hidden></div>
     <script src="ui.js"></script>
     <script src="app.js"></script>

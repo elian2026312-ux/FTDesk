@@ -39,7 +39,7 @@ func (r *logRing) Write(p []byte) (int, error) {
 			continue
 		}
 		r.seq++
-		r.lines = append(r.lines, logLine{r.seq, string(ln)})
+		r.lines = append(r.lines, logLine{r.seq, safeText(string(ln))})
 	}
 	if n := len(r.lines); n > 1000 {
 		r.lines = append([]logLine(nil), r.lines[n-1000:]...)
@@ -142,6 +142,8 @@ type Engine struct {
 	mu                           sync.Mutex
 	ready                        bool
 	snap                         Snapshot
+	viewEpoch                    uint64
+	cancelView                   context.CancelFunc
 	job                          *Job
 	set                          Settings
 }
@@ -251,17 +253,45 @@ func (e *Engine) ensure(ctx context.Context) error {
 
 func ftf(v *big.Int) float64 { return fdiv(v, 1e18) }
 
+// Capture permission before starting the goroutine. A lock invalidates even queued requests.
+func (e *Engine) manualView() context.Context {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return context.WithValue(context.Background(), viewKey{}, e.viewEpoch)
+}
+
 func (e *Engine) Refresh(ctx context.Context) {
 	if !e.refreshMu.TryLock() {
 		return
 	}
 	defer e.refreshMu.Unlock()
+	requested, manual := ctx.Value(viewKey{}).(uint64)
+	e.mu.Lock()
+	epoch := e.viewEpoch
+	if manual && requested != epoch {
+		e.mu.Unlock()
+		return
+	}
+	if e.ch.managed && e.v.Locked() && !manual {
+		// A timer may expire a manual view, but must never refresh it over RPC.
+		if e.snap.Updated == 0 || time.Now().Unix()-e.snap.Updated >= 300 {
+			e.snap = e.lockedSnapshot()
+		}
+		e.mu.Unlock()
+		return
+	}
 	ctx, cancel := context.WithTimeout(ctx, 40*time.Second)
-	defer cancel()
+	e.cancelView = cancel
+	e.mu.Unlock()
+	defer func() { cancel(); e.mu.Lock(); e.cancelView = nil; e.mu.Unlock() }()
 	sn := Snapshot{Updated: time.Now().Unix(), ResetIn: 86400 - time.Now().Unix()%86400}
 	if err := e.ensure(ctx); err != nil {
-		sn.Err = err.Error()
+		sn.Err = safeText(err.Error())
 		e.mu.Lock()
+		if e.viewEpoch != epoch {
+			e.mu.Unlock()
+			return
+		}
 		old := e.snap
 		old.Ready, old.Err, old.Updated = false, sn.Err, sn.Updated
 		e.snap = old
@@ -285,7 +315,13 @@ func (e *Engine) Refresh(ctx context.Context) {
 	}
 
 	metas := e.v.Meta()
+	if ctx.Err() != nil || (e.ch.managed && e.v.Locked() && !manual) {
+		return
+	}
 	sn.Seats = e.loadSeats(ctx, metas, common.HexToAddress(e.teamID()))
+	if ctx.Err() != nil || (e.ch.managed && e.v.Locked() && !manual) {
+		return
+	}
 	for _, s := range sn.Seats {
 		if s.FT >= 0 {
 			sn.TotalFT += s.FT
@@ -295,7 +331,9 @@ func (e *Engine) Refresh(ctx context.Context) {
 		}
 	}
 	e.mu.Lock()
-	e.snap = sn
+	if epoch == e.viewEpoch {
+		e.snap = sn
+	}
 	e.mu.Unlock()
 }
 
@@ -310,7 +348,10 @@ func bi(v *big.Int) int64 {
 
 var errBusy = errors.New("已有任务在运行，先停止或等它结束")
 
-func (e *Engine) startJob(kind string, total int, fn func(ctx context.Context, j *Job) error) error {
+func (e *Engine) startJob(kind string, total int, fn func(context.Context, *Job) error) error {
+	return e.runJob(kind, total, false, fn)
+}
+func (e *Engine) runJob(kind string, total int, cleanup bool, fn func(ctx context.Context, j *Job) error) error {
 	e.mu.Lock()
 	if e.job != nil {
 		e.mu.Unlock()
@@ -335,7 +376,11 @@ func (e *Engine) startJob(kind string, total int, fn func(ctx context.Context, j
 			e.mu.Unlock()
 			e.Refresh(context.Background())
 		}()
-		if err := e.ensure(ctx); err != nil {
+		connect := e.ensure
+		if cleanup {
+			connect = e.ch.Dial
+		}
+		if err := connect(ctx); err != nil {
 			log.Printf("[%s] 链连接失败: %v", kind, err)
 			return
 		}
@@ -471,3 +516,23 @@ func writeLocal(name string, b []byte) error {
 	}
 	return os.Rename(f.Name(), name)
 }
+
+type viewKey struct{}
+
+func (e *Engine) hideSnapshot() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.viewEpoch++
+	if e.cancelView != nil {
+		e.cancelView()
+	}
+	e.snap = e.lockedSnapshot()
+}
+
+func (e *Engine) lockedSnapshot() Snapshot {
+	if len(e.ch.rpcs) == 0 {
+		return Snapshot{Err: "离线只读 · 已锁定，不连接节点"}
+	}
+	return Snapshot{Err: "密钥库已锁定，未自动查询。手动刷新会向节点发送地址。"}
+}
+func (r *logRing) Clear() { r.mu.Lock(); defer r.mu.Unlock(); r.lines = nil }

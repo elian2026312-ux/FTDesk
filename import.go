@@ -45,7 +45,7 @@ func askPassword(isNew bool) (string, error) {
 		fmt.Print("  密钥库密码: ")
 		return readHidden()
 	}
-	fmt.Print("  给密钥库设一个密码（至少 8 位）: ")
+	fmt.Print("  给密钥库设一个密码（至少 12 个字符）: ")
 	pw, err := readHidden()
 	if err != nil {
 		return "", err
@@ -161,6 +161,6 @@ func printSeats(v *Vault) error {
 	for i, s := range v.Meta() {
 		fmt.Printf("    %d. %-8s %s  %s\n", i, map[string]string{"master": "主号", "member": "小号"}[s.Kind], s.Address, s.Label)
 	}
-	fmt.Println("\n  之后运行 ./funtang-bot 打开网页，输入密码解锁即可。")
+	fmt.Println("\n  默认只读；-offline 可离线核对名册。只有 -live 模式可解锁及实付。")
 	return nil
 }

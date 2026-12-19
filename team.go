@@ -59,7 +59,7 @@ func (e *Engine) verifyTeam(c context.Context, id string, m common.Address) erro
 	return nil
 }
 func (s *Server) checkTeam(w http.ResponseWriter, r *http.Request) error {
-	var q struct{ Address string }
+	var q struct{ Address, Password string }
 	if err := body(r, &q); err != nil {
 		return err
 	}
@@ -80,6 +80,14 @@ func (s *Server) checkTeam(w http.ResponseWriter, r *http.Request) error {
 	if e.teamID() == id {
 		s.ok(w, id)
 		return nil
+	}
+	if err := s.verify(q.Password, false); err != nil {
+		return err
+	}
+	if e.teamID() != "" {
+		if err := e.safeToChange(r.Context(), true); err != nil {
+			return err
+		}
 	}
 	if err := e.saveTeam(id); err != nil {
 		return err
@@ -108,6 +116,9 @@ func (e *Engine) allowVersion(ctx context.Context, p deskPlan, owner common.Addr
 	return errors.New("需要已核验的 FTTeam V2。V1 仅可撤销、移出；不能用于等齐打")
 }
 func (e *Engine) teamPreview(ctx context.Context, p *deskPlan) error {
+	if p.cleanup() {
+		return e.recoveryPreview(ctx, p)
+	}
 	switch p.query.Action {
 	case "enroll", "drop", "delegate", "revoke", "teamPlay", "clearTeam":
 	case "deploy":
@@ -161,7 +172,13 @@ func (e *Engine) teamTx(ctx context.Context, m *Wallet, to *common.Address, data
 // The short contract deadline bounds estimation, signing, and broadcast, not
 // the read-only receipt lookup for a transaction that has already been sent.
 func (e *Engine) checkedTeamTx(parent, window context.Context, m *Wallet, to *common.Address, data []byte, auth *prepared7702, check func(context.Context) error) (*types.Receipt, error) {
+	if e.ch.readOnly {
+		return nil, errors.New("只读模式禁止战队交易")
+	}
 	ctx := window
+	if _, err := e.ch.scope(ctx); err != nil {
+		return nil, err
+	}
 	var cutoff time.Time
 	if auth != nil {
 		var cancel context.CancelFunc
@@ -244,6 +261,17 @@ func (e *Engine) checkedTeamTx(parent, window context.Context, m *Wallet, to *co
 			return nil, err
 		}
 	}
+	if err := e.ch.beforeSign(ctx, m.Address, raw); err != nil {
+		return nil, err
+	}
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if auth != nil {
+		if err := auth.validAt(ctx, time.Now()); err != nil {
+			return nil, err
+		}
+	}
 	signed, err := types.SignTx(raw, types.NewPragueSigner(id), m.Key)
 	if err != nil {
 		return nil, err
@@ -298,6 +326,16 @@ func (e *Engine) teamWork(ctx context.Context, j *Job, p deskPlan, ws []*Wallet,
 			return err
 		}
 		e.progress(j, 1, "已校验并载入")
+		return nil
+	}
+	if p.detached() && p.confirmed {
+		if kind == "clearTeam" {
+			return e.clearGap(ctx, j, m, common.HexToAddress(p.Team))
+		}
+		if err := e.change7702(ctx, p, m, ws); err != nil {
+			return err
+		}
+		e.progress(j, len(ws), "已核实清除委托")
 		return nil
 	}
 	if p.Team != e.teamID() {
