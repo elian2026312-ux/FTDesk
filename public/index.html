@@ -1,0 +1,379 @@
+<!doctype html>
+<html lang="zh-Hans">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <title>凌烟阁决 · 战队控制台 · RC2 源码版</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="app.css" />
+  </head>
+  <body>
+    <header>
+      <div class="bar">
+        <div class="brand">
+          <svg viewBox="0 0 36 36" width="34" height="34" aria-hidden="true">
+            <path
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              d="M4 8 18 2l14 6v14L18 34 4 22ZM9 13l9-5 9 5-9 5zM9 19l9 5 9-5M18 18v11"
+            /></svg
+          >凌烟阁决
+        </div>
+        <nav>
+          <button class="on" data-tab="play">跑局</button><button data-tab="setup">设置</button
+          >
+        </nav>
+        <div class="chips">
+          <span class="chip mint">RC2 · FT · 6714</span><span id="masterTag" class="chip">主号 —</span
+          ><span class="chip" id="block">连接中</span><span class="chip" id="lock">—</span>
+        </div>
+      </div>
+    </header>
+    <div class="shell">
+      <main>
+        <div id="offline" hidden class="warning"></div>
+        <div id="gate" class="panel compact row" hidden>
+          <b id="gateLabel">密钥库已锁定</b><span class="dim grow">可查看余额和预览计划，未解锁不签名。</span>
+          <form id="unlock">
+            <input
+              id="pw"
+              type="password"
+              autocomplete="current-password"
+              aria-label="本机密钥库密码"
+              placeholder="密钥库密码"
+            /><button class="plain" type="submit">解锁</button>
+          </form>
+          <button id="toImport">导入说明</button>
+        </div>
+        <div class="panel row" id="progress" hidden>
+          <b id="jobInfo"></b><progress class="grow" id="jobFill"></progress
+          ><button class="danger" id="stop">停止任务</button>
+        </div>
+        <section id="play">
+          <div class="panel control">
+            <div class="heading">
+              <h2>逐局跑 · 单号 90 FT</h2>
+              <span id="reset" class="dim"></span>
+            </div>
+            <div class="row primary">
+              <div>
+                <label class="dim">每号场数</label>
+                <div id="rounds" class="seg">
+                  <button class="on" data-v="1">1</button><button data-v="6">6</button
+                  ><button data-v="12">12</button>
+                </div>
+              </div>
+              <button id="btnRun" class="go" data-action="play">开跑</button
+              ><button data-action="harvest">领取收益并归集</button
+              ><button data-action="sweep" data-asset="gas">收 Gas 币</button>
+            </div>
+            <div class="row opts">
+              <label>自动轮转 · 每组 <input type="number" id="size" value="24" min="1" max="24" /> 号</label
+              ><label>打到今日 <input type="number" id="goal" value="12" min="1" max="12" /> 场</label
+              ><button id="btnAuto" class="accent" data-action="rotate">开始自动轮转</button>
+            </div>
+            <div class="row opts">
+              <label
+                >入场方式
+                <select id="mode">
+                  <option value="flexible">能打就打</option>
+                  <option value="together">等齐打 · 7702 同局 24 席</option>
+                </select></label
+              ><label><input type="checkbox" id="autoClaim" /> 自动领奖</label
+              ><label><input type="checkbox" id="autoSweep" /> 收尾归集 FT</label
+              ><label><input type="checkbox" id="topUp" checked /> 主号逐局补至 90 FT</label>
+              <label><input type="checkbox" id="autoGas" checked /> 按需补 Gas</label>
+            </div>
+            <div id="estimate" class="foot"></div>
+            <details>
+              <summary>两种入场方式和费用</summary>
+              <p>
+                开跑是本次新增场数；轮转是按今日战绩补到目标，每轮每号最多一次。以剩余体力和每日 12
+                场为限。能打就打会跳过条件不符的号；单场不等已排队号。普通模式逐号签名，不保证同局。等齐打需要
+                24 个已委托并入册的小号及已核验 V2 队伍：等空队列，整笔报名，核对 24
+                席与结算；抢位回滚也可能花 Gas，不保证中奖。
+              </p>
+              <p>
+                普通模式开启补差后，每局前将小号钱包余额补至 90 FT，报名按实际票价优先抵扣奖励；补 Gas 每小号每场上限 0.05
+                DAI，并非消耗额。等齐打由主号付 Gas，不另补小号 Gas，不抵扣奖励。普通模式自动领奖每 6
+                场和收尾检查一次。收尾归集包含小号本金；不勾选就保留在各钱包。任务不会跨日重启，未确认时先查记录。
+              </p>
+            </details>
+          </div>
+          <div id="stats" class="metrics"></div>
+          <div class="heading snap">
+            <span id="snapshot"></span><button class="mini" data-refresh>刷新链上数据</button>
+          </div>
+          <div class="panel">
+            <div class="heading">
+              <h2>参赛名册</h2>
+              <strong id="picked"></strong>
+            </div>
+            <div class="row picks" id="pickPlay">
+              <button data-pick="all">全选</button><button data-pick="none">全不选</button
+              ><button data-pick="idle">只选空闲</button><button data-pick="pay">有奖励可领</button
+              ><button data-pick="balance">有 FT 可收</button><button data-pick="sub">只选小号</button
+              ><label>选前 <input id="firstN" type="number" min="1" value="24" /></label
+              ><button id="first">选择</button>
+            </div>
+            <div class="row picks">
+              <label>名册序号 <input type="number" min="1" id="lo" value="1" /></label> 至
+              <input type="number" min="1" id="hi" aria-label="结束序号" value="24" /><button id="range">
+                选择范围</button
+              ><span class="dim">可跨组 · Shift 连选或拖过复选框</span>
+            </div>
+            <div class="row picks">
+              <button data-action="claim">仅领取收益</button
+              ><button data-action="sweep" data-asset="ft">仅归集 FT</button
+              ><button data-action="sweep" data-asset="both">归集 FT + DAI</button
+              ><button id="inspect">查看奖励明细</button>
+            </div>
+            <div class="tablebox">
+              <table>
+                <thead>
+                  <tr>
+                    <th><input type="checkbox" id="checkAll" aria-label="全选参赛名册" /></th>
+                    <th>序号 / 账号</th>
+                    <th>状态</th>
+                    <th>今日</th>
+                    <th>体力</th>
+                    <th>钱包 FT</th>
+                    <th>Gas · DAI</th>
+                    <th>擂台</th>
+                    <th>师承</th>
+                    <th>可领 FT*</th>
+                    <th>操作</th>
+                  </tr>
+                </thead>
+                <tbody id="rows"></tbody>
+              </table>
+            </div>
+            <p class="dim">
+              * 已知可领 FT
+              为擂台、师承、宗门、归属、俸禄的可读部分之和，不含挖矿权。「—」为无数据，不计入金额。「打」仅新增一场，「收」仅领取。点击地址可复制。
+            </p>
+            <details id="rewards">
+              <summary>全队奖励与旗帜</summary>
+              <div class="tablebox">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>账号</th>
+                      <th>擂台 FT</th>
+                      <th>师承</th>
+                      <th>宗门</th>
+                      <th>归属</th>
+                      <th>俸禄模拟</th>
+                      <th>挖矿权预览</th>
+                      <th>旗帜</th>
+                      <th>活跃</th>
+                    </tr>
+                  </thead>
+                  <tbody id="payRows"></tbody>
+                </table>
+              </div>
+            </details>
+          </div>
+          <div class="panel">
+            <div class="heading">
+              <h2>手动分发 · 不影响开局补差</h2>
+              <span class="dim">只处理跑局页勾选的小号</span>
+            </div>
+            <div class="row">
+              <label>每号追加 FT <input id="amount" placeholder="金额" inputmode="decimal" /></label
+              ><button data-action="transfer">批量转入 FT</button
+              ><span class="dim">追加到原余额，不是补差</span>
+            </div>
+            <div class="row">
+              <label>FT 补到 <input id="ftTarget" type="number" min="0" step="any" /></label
+              ><label>DAI 补到 <input id="gasTarget" type="number" min="0" step="any" /></label
+              ><button data-action="fund">只补差额</button>
+            </div>
+          </div>
+        </section>
+        <section id="setup" hidden>
+          <div class="panel">
+            <div class="heading">
+              <h2>密钥库与账号</h2>
+              <button id="lockNow">立即上锁</button>
+            </div>
+            <p>助记词、私钥仅在本机终端隐藏输入，网页不接收。导入前先上锁，完成后重新读取。</p>
+            <details id="pathHelp">
+              <summary>密钥保存在哪里</summary>
+              <p>当前实际路径</p>
+              <code id="vaultPath"></code>
+              <p>
+                默认在程序同目录的 .data/keys.json。退出后备份整个 .data
+                文件夹，密码单独妥善保存。不要用原擂台文件覆盖本库。
+              </p>
+            </details>
+            <details id="importHelp">
+              <summary>从终端启动、导入账号</summary>
+              <p>Mac 在编译输出文件夹打开终端，执行以下命令导入；正常启动不加 -import。</p>
+              <code>./funtang-bot -import</code>
+              <p>
+                Windows 使用相应 Windows 编译版，运行 .\funtang-bot.exe
+                -import。不要在命令行参数或聊天里填写助记词。
+              </p>
+            </details>
+            <div class="row">
+              <button id="reloadVault">终端导入完成 · 重新读取账号</button
+              ><span id="deriveHint" class="dim"></span>
+            </div>
+            <div class="row">
+              <label>派生起点 <input id="start" type="number" min="0" placeholder="接续" /></label
+              ><label>数量 <input type="number" min="1" max="200" value="1" id="count" /></label
+              ><label>前缀 <input id="prefix" maxlength="32" value="凌烟阁" /></label
+              ><button id="derive" class="accent">派生并加密保存</button>
+            </div>
+            <p class="dim">
+              路径 m/44'/60'/0'/0/i · 起点留空接续已有序号，重复地址自动跳过。派生序号与名册序号不同。
+            </p>
+            <details>
+              <summary>已导入的钱包与派生序号</summary>
+              <div id="imports"></div>
+            </details>
+          </div>
+          <div class="panel">
+            <div class="heading">
+              <h2>参赛设置</h2>
+              <label><input id="masterPlay" type="checkbox" /> 主号参加比赛</label>
+            </div>
+            <div class="row">
+              <label>刷新间隔（秒） <input type="number" id="interval" min="3" max="600" /></label
+              ><label
+                >默认新增场数
+                <select id="defaultRounds">
+                  <option>1</option>
+                  <option>6</option>
+                  <option>12</option>
+                </select></label
+              ><label
+                >起始宗门
+                <select id="sect"></select></label
+              ><button id="saveSettings">保存设置</button>
+            </div>
+            <p class="dim">
+              关闭主号参赛后，主号不报名。保存时同步记录跑局页的补足目标；勾选账号和分组保存在当前浏览器。
+            </p>
+          </div>
+          <div class="panel">
+            <div class="heading">
+              <h2>战队合约 · EIP-7702</h2>
+              <span class="chip" id="teamBadge">独立钱包模式</span>
+            </div>
+            <p>
+              普通跑局不需要部署、委托或入册。等齐打仅接受实验性 FTTeam V2。旧 V1
+              仅可撤销、移出；不能载入原擂台 Squad。载入时核验字节码、主号与实现地址。
+            </p>
+            <div class="row">
+              <input
+                class="grow"
+                placeholder="本版 FTTeam 合约 0x…"
+                aria-label="队伍合约地址"
+                id="teamAddress"
+              /><button id="checkTeam">校验并载入</button><button id="detach">断开</button
+              ><button data-action="deploy">部署新队伍 · V2</button>
+              <button data-action="clearTeam">清除主号补差授权</button>
+            </div>
+            <div id="contracts"></div>
+            <details>
+              <summary>委托权限及限制</summary>
+              <p>
+                实验性功能，未做独立合约审计。主号不委托；已委托且已入册的小号可由主号代付 Gas
+                重复报名，每次固定使用小号 90 FT。仅允许对固定 FT
+                擂台报名，不提供任意转账。代付模式不抵扣奖励，会清除本次对擂台的 FT
+                授权。断开本机连接、移出名册或删除本地账号均不撤销链上委托，先撤销再换主号。
+              </p>
+            </details>
+          </div>
+          <div class="panel">
+            <div class="heading">
+              <h2>账号设置</h2>
+              <strong id="setupPicked"></strong>
+            </div>
+            <div class="row picks" id="pickSetup">
+              <button data-pick="all">全选</button><button data-pick="none">清空</button
+              ><button data-pick="sub">小号</button
+              ><label>账号序号 <input id="slo" min="1" type="number" value="1" /></label> 至
+              <input aria-label="结束序号" id="shi" min="1" type="number" value="24" /><button id="srange">
+                选择范围</button
+              ><button data-refresh>刷新师父与委托</button>
+            </div>
+            <div class="tablebox">
+              <table>
+                <thead>
+                  <tr>
+                    <th></th>
+                    <th>序号 / 账号</th>
+                    <th>身份</th>
+                    <th>在名册</th>
+                    <th>委托</th>
+                    <th>FT 额度</th>
+                    <th>链上师父</th>
+                    <th>宗门</th>
+                    <th>徒弟</th>
+                    <th>操作</th>
+                  </tr>
+                </thead>
+                <tbody id="setupRows"></tbody>
+              </table>
+            </div>
+            <h3>准备 · 使用设置页勾选的账号</h3>
+            <div class="row">
+              <button data-action="bind">永久拜师</button><button data-action="approve">仅授权一场</button
+              ><button data-action="prepare">拜师 + 授权</button>
+            </div>
+            <p class="dim">未绑定的小号永久拜主号，已绑定不改。独立钱包模式下每个账号自行支付 Gas。</p>
+            <div class="row">
+              <button data-action="delegate">① 7702 委托选中</button
+              ><button data-action="delegate" data-all>7702 委托全部小号</button
+              ><button class="danger" data-action="revoke">撤销选中 7702 委托</button>
+            </div>
+            <p id="notice7702">主号付 Gas，小号各自入场。7702 委托会持续生效，报名失败、移出名册或断开连接都不会撤销。委托或撤销后，请刷新逐号核对。</p>
+            <div class="row">
+              <button data-action="enroll">② 选中加入名册</button
+              ><button data-action="enroll" data-all>全部小号入册</button
+              ><button data-action="drop">移出名册</button
+              ><button data-action="teamPlay" class="accent">③ 等齐打 · 24 席一场</button>
+            </div>
+            <p class="dim">
+              此快捷入口需恰好选中 24 个已委托并入册的小号，使用跑局页的 FT
+              补差开关。主号按单轮缺口授权；回滚或停止后核查剩余额度。委托持续有效，断开不等于撤销。未经独立审计，所有交易均须预览确认。
+            </p>
+          </div>
+        </section>
+      </main>
+      <aside>
+        <div class="heading">
+          <h2><i></i>执行日志</h2>
+          <span id="logStatus">连接中</span>
+        </div>
+        <div class="row">
+          <label><input type="checkbox" id="follow" checked /> 跟随最新</label
+          ><button class="mini" id="pauseLog">暂停显示</button><button class="mini" id="clear">清屏</button>
+        </div>
+        <div id="log" role="log"></div>
+        <div class="heading">
+          <span id="logCount"></span><button class="mini" id="export">导出日志</button>
+        </div>
+      </aside>
+    </div>
+    <dialog id="confirmBox">
+      <div class="heading">
+        <h2 id="title"></h2>
+        <span class="chip">Anubis 主网</span>
+      </div>
+      <div id="summary"></div>
+      <div class="row">
+        <button id="cancel">取消</button
+        ><button id="execute" class="danger grow" disabled>确认真实交易</button>
+      </div>
+    </dialog>
+    <div id="toast" role="status" hidden></div>
+    <script src="ui.js"></script>
+    <script src="app.js"></script>
+  </body>
+</html>
