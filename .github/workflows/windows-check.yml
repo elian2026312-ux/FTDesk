@@ -1,0 +1,139 @@
+name: Windows x64 offline check
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-2025
+    timeout-minutes: 15
+    env:
+      CGO_ENABLED: '0'
+      GOENV: 'off'
+      GOWORK: 'off'
+      GOTOOLCHAIN: local
+      FT_PUBLIC_READ: '0'
+      FT_TIME_READS: '0'
+      FT_PUBLIC_SIM: '0'
+      FT_UI_TEST: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Verify toolchain and download dependencies
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          go version
+          if ((go env GOHOSTOS) -ne 'windows' -or (go env GOHOSTARCH) -ne 'amd64') {
+            throw 'Expected a native Windows x64 Go toolchain.'
+          }
+          go mod download
+          go mod verify
+          git diff --exit-code -- go.mod go.sum
+
+      - name: Build FTDesk.exe beside go.mod and check the UI
+        shell: pwsh
+        env:
+          GOPROXY: 'off'
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          go build -mod=readonly -tags purego -trimpath -buildvcs=false .
+          if (-not (Test-Path -LiteralPath .\FTDesk.exe -PathType Leaf)) { throw 'Missing FTDesk.exe' }
+          go version .\FTDesk.exe
+          go vet -mod=readonly -tags purego ./...
+          node --check public/app.js
+          node ui_test.cjs
+
+      - name: Run local Go tests with disposable fixtures
+        shell: python -I -X utf8 {0}
+        env:
+          GOPROXY: 'off'
+        run: |
+          import json, re, subprocess
+          # Do not forward test output or temporary identities to public logs.
+          run = subprocess.run(['go', 'test', '-mod=readonly', '-tags', 'purego',
+                                '-count=1', '-timeout=5m', '-json', './...'], capture_output=True)
+          events = [json.loads(line) for line in run.stdout.splitlines()]
+          results = {e['Test']: e['Action'] for e in events if 'Test' in e
+                     and e['Action'] in ('pass', 'fail', 'skip') and '/' not in e['Test']}
+          passed = {k for k, v in results.items() if v == 'pass'}
+          skipped = {k for k, v in results.items() if v == 'skip'}
+          for name, result in sorted(results.items()):
+              if result != 'pass' and re.fullmatch(r'Test[A-Za-z0-9_]+', name):
+                  print(result, name)
+          print(f'Go: {len(passed)} top-level passed, {len(skipped)} skipped')
+          required = {'TestPortableWriteFailureReleasesNewLocks', 'TestPortableOverlapBeforeWrite',
+                      'TestPortableFallback', 'TestPortableLockLifetime', 'TestRC3ReadonlyBackend'}
+          allowed = {'TestStatsRead', 'TestTimedPublicRaceReads', 'TestPortableRefusesLinks'}
+          if run.returncode or not required <= passed or not skipped <= allowed:
+              raise SystemExit('Local Go tests failed, missing or unexpectedly skipped')
+
+      - name: Launch two offline groups and check the Windows process lock
+        shell: python -I -X utf8 {0}
+        run: |
+          import contextlib, http.client, json, os, re, shutil, subprocess, tempfile, threading
+          from pathlib import Path
+
+          def request(port, path, key, status):
+              conn = http.client.HTTPConnection('127.0.0.1', port, timeout=8)
+              try:
+                  body = b'{}' if path == '/api/session' else None
+                  conn.request('POST' if body else 'GET', path, body,
+                               {'Origin': f'http://127.0.0.1:{port}', 'X-Token': key})
+                  response = conn.getresponse()
+                  assert response.status == status, 'Unexpected local HTTP status'
+                  return response.read()
+              finally:
+                  conn.close()
+
+          @contextlib.contextmanager
+          def launch(exe):
+              # Capture the one-use link in memory, never in a command argument or log.
+              proc = subprocess.Popen([exe, '-offline', '-no-open'], cwd=exe.parent,
+                                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                      stderr=subprocess.PIPE)
+              timer = threading.Timer(45, proc.kill)
+              timer.start()
+              try:
+                  start = next((m for line in proc.stderr if (m := re.fullmatch(
+                      rb'http://127\.0\.0\.1:(\d+)/#start=([A-Za-z0-9_-]+)', line.strip()))), None)
+                  assert start, 'No local startup link'
+                  port, boot = int(start[1]), start[2].decode('ascii')
+                  session = json.loads(request(port, '/api/session', boot, 200))['data']['session']
+                  request(port, '/api/session', boot, 401)
+                  state = json.loads(request(port, '/api/state', session, 200))['data']
+                  assert state['offline'] and state['locked'] and state['readOnly']
+                  assert not state['exists'] and not state['job'] and state['group'] == exe.parent.name
+                  assert b'FTDesk' in request(port, '/', '', 200)
+                  yield port
+              finally:
+                  timer.cancel()
+                  if proc.poll() is None:
+                      proc.kill()
+                  proc.wait(timeout=10)
+                  proc.stderr.close()
+
+          with tempfile.TemporaryDirectory(dir=os.environ['RUNNER_TEMP']) as tmp:
+              a, b = [Path(tmp, name, 'FTDesk.exe') for name in ('Group A', 'Group B')]
+              for exe in (a, b):
+                  exe.parent.mkdir()
+                  shutil.copy('FTDesk.exe', exe)
+              with launch(a) as first, launch(b) as second:
+                  assert first != second, 'Port fallback failed'
+                  other = subprocess.run([a, '-offline', '-no-open', '-addr', '127.0.0.1:0'],
+                                         cwd=a.parent, capture_output=True, timeout=10)
+                  assert other.returncode != 0 and '正在使用'.encode() in other.stderr, 'Missing group lock'
+              with launch(a):
+                  pass
+              assert not list(Path(tmp).rglob('keys.json')) and not Path('.data').exists()
+          print('PASS: offline UI, locked empty groups, one-use sessions, port fallback, exclusion and restart')
