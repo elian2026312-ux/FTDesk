@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1040" height="404" viewBox="0 0 1040 404" role="img" aria-labelledby="title desc">
+<title id="title">Windows  /  PowerShell：从源码到离线启动</title>
+<desc id="desc">在含 go.mod 的文件夹编译，只复制 FTDesk.exe 到新建的空文件夹，进入新文件夹后运行 .\FTDesk.exe -offline。</desc>
+<g font-family="-apple-system, BlinkMacSystemFont, Segoe UI, PingFang SC, Microsoft YaHei, sans-serif">
+<rect x="1" y="1" width="1038" height="402" rx="19" fill="#f1f5f7" stroke="#d5e1e7"/>
+<text x="31" y="44" fill="#185aa3" font-size="26" font-weight="700">Windows  /  PowerShell</text>
+<text x="773" y="43" fill="#445e70" font-size="20" font-weight="500">文件位置示意 · 非截图</text>
+<rect x="26" y="68" width="400" height="307" rx="14" fill="white" stroke="#d0dee4"/>
+<path transform="translate(52 92)" d="M0 3 Q0 0 3 0 H13 L17 4 H31 Q34 4 34 7 V22 Q34 25 31 25 H3 Q0 25 0 22 Z" fill="#185aa3"/>
+<text x="102" y="115" fill="#172e3d" font-size="26" font-weight="700">FTDesk-main</text>
+<text x="52" y="157" fill="#185aa3" font-size="21" font-weight="650">01   源码文件夹 · 只编译</text>
+<rect x="52" y="177" width="348" height="1" rx="0" fill="#d9e4e7" stroke="none"/>
+<rect x="614" y="68" width="400" height="307" rx="14" fill="white" stroke="#d0dee4"/>
+<path transform="translate(640 92)" d="M0 3 Q0 0 3 0 H13 L17 4 H31 Q34 4 34 7 V22 Q34 25 31 25 H3 Q0 25 0 22 Z" fill="#185aa3"/>
+<text x="690" y="115" fill="#172e3d" font-size="26" font-weight="700">体验组 A</text>
+<text x="640" y="157" fill="#185aa3" font-size="21" font-weight="650">03   账号组文件夹 · 在这里启动</text>
+<rect x="640" y="177" width="348" height="1" rx="0" fill="#d9e4e7" stroke="none"/>
+<text x="55" y="216" fill="#445e70" font-size="20" font-weight="500">go.mod   ·   main.go   ·   public/</text>
+<text x="55" y="253" fill="#172e3d" font-size="21" font-weight="600">地址栏输入 powershell，回车</text>
+<text x="55" y="286" fill="#445e70" font-size="19" font-weight="500">运行下方的编译命令</text>
+<rect x="46" y="304" width="360" height="52" rx="9" fill="#e3f0ff" stroke="none"/>
+<rect x="62" y="316" width="31" height="27" rx="5" fill="#172e3d" stroke="none"/>
+<path d="M69 324 l5 5 -5 5 m9 0 h8" stroke="#fff" fill="none" stroke-width="2.4"/>
+<text x="110" y="339" fill="#185aa3" font-size="24" font-weight="650" font-family="Menlo, Consolas, monospace">FTDesk.exe</text>
+<rect x="634" y="193" width="360" height="52" rx="9" fill="#e3f0ff" stroke="none"/>
+<rect x="650" y="205" width="31" height="27" rx="5" fill="#172e3d" stroke="none"/>
+<path d="M657 213 l5 5 -5 5 m9 0 h8" stroke="#fff" fill="none" stroke-width="2.4"/>
+<text x="698" y="228" fill="#185aa3" font-size="24" font-weight="650" font-family="Menlo, Consolas, monospace">FTDesk.exe</text>
+<text x="462" y="184" fill="#185aa3" font-size="23" font-weight="700">02  复制</text>
+<path d="M450 213 H586 M569 197 L586 213 L569 229" stroke="#185aa3" stroke-width="5" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="457" y="266" fill="#445e70" font-size="21" font-weight="600">仅此文件</text>
+<text x="640" y="282" fill="#445e70" font-size="20" font-weight="500">在本组打开 PowerShell</text>
+<rect x="634" y="304" width="360" height="52" rx="9" fill="#172e3d" stroke="none"/>
+<text x="651" y="338" fill="#c5fcec" font-size="22" font-weight="520" font-family="Menlo, Consolas, monospace">.\FTDesk.exe -offline</text>
+</g>
+</svg>
