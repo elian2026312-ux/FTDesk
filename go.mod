@@ -1,4 +1,4 @@
-module funtang-bot
+module FTDesk
 
 go 1.27.5
 
@@ -7,6 +7,8 @@ require (
 	github.com/tyler-smith/go-bip32 v1.0.0
 	github.com/tyler-smith/go-bip39 v1.1.0
 	golang.org/x/crypto v0.62.0
+	golang.org/x/sys v0.51.0
+	golang.org/x/term v0.49.0
 )
 
 require (
@@ -34,6 +36,4 @@ require (
 	go.opentelemetry.io/otel/metric v1.47.0 // indirect
 	go.opentelemetry.io/otel/trace v1.47.0 // indirect
 	golang.org/x/sync v0.22.0 // indirect
-	golang.org/x/sys v0.51.0 // indirect
-	golang.org/x/term v0.49.0 // indirect
 )

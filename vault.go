@@ -57,6 +57,7 @@ type vaultFile struct {
 }
 
 type Vault struct {
+	guard    *groupGuard
 	revision [32]byte
 	mu       sync.Mutex
 	path     string
@@ -88,8 +89,8 @@ func (v *Vault) load() {
 func (v *Vault) Exists() bool {
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	if v.file == nil {
-		v.load() // 终端导入后网页无需重启
+	if v.file == nil && v.guard == nil {
+		v.load()
 	}
 	return v.file != nil
 }
@@ -174,6 +175,10 @@ func (v *Vault) current() error {
 	return nil
 }
 func (v *Vault) persist() error {
+	return v.guard.claimOnSuccess(v.file.Public, v.writeVault)
+}
+
+func (v *Vault) writeVault() error {
 	if err := os.MkdirAll(filepath.Dir(v.path), 0700); err != nil {
 		return err
 	}

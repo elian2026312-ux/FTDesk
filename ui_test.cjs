@@ -37,6 +37,8 @@ const fs = require('node:fs');
 const shell=fs.readFileSync('./public/index.html','utf8'), script=fs.readFileSync('./public/app.js','utf8');
 for(const id of ['topUp','autoGas','autoSweep','autoClaim']) assert.ok(!new RegExp(`<input[^>]*id="${id}"[^>]*checked`).test(shell),id);
 assert.ok(!shell.includes('data-all'));
+assert.ok(shell.includes('id="groupTag"') && script.includes('$("#groupTag").textContent') && script.includes('location.port'), 'visible group label & port');
+assert.ok(shell.includes('./FTDesk -import') && shell.includes('\\FTDesk.exe -import') && !shell.includes('funtang-bot') && !shell.includes('终端导入完成'), 'import outside the dashboard');
 for(const id of ['authorizationPassword','recoveryAddress','securityMode'])assert.ok(shell.includes(`id="${id}"`),id);
 assert.ok(script.includes('api("session"') && !script.includes('searchParams.get("t")') && !script.includes('localStorage.') && !script.includes('sessionStorage.setItem("tok"'));
 assert.ok(script.includes('"execute", { ticket, password }'));

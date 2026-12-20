@@ -409,6 +409,11 @@
       : "正在读取区块";
     $("#masterTag").textContent = "主号 " + small(m?.address);
     $("#block").textContent = s.ready ? "区块 " + f(s.block, 0) : s.err ? "链未连通" : "连接中";
+    if (!s.ready && (state.offline || state.locked)) {
+      $("#reset").textContent = state.offline ? "离线模式" : "等待手动刷新";
+      $("#snapshot").textContent = state.offline ? "离线核对名册，不查询余额" : "已锁定 · 手动刷新才会向节点发送地址";
+      $("#block").textContent = state.offline ? "离线" : "暂无快照";
+    }
   }
   function buttons() {
     const busy = !connected || waiting || !!state?.job;
@@ -436,11 +441,12 @@
   function render() {
     const s = state,
       j = s.job;
+    $("#groupTag").textContent = `账号组：${s.group} ｜ 本机端口：${location.port || "80"}`;
     $("#securityMode").textContent = s.offline
-      ? "RC3 · 离线只读 · 不连接节点"
+      ? "RC3.1 · 离线只读 · 不连接节点"
       : s.readOnly
-        ? "RC3 · 只读 · 禁止解锁、签名和广播"
-        : "RC3 · 实付模式 · 一次确认授权整批，主号可能代付";
+        ? "RC3.1 · 只读 · 禁止解锁、签名和广播"
+        : "RC3.1 · 实付模式 · 一次确认授权整批，主号可能代付";
     $("#securityMode").className = s.readOnly ? "mint" : "warn";
     $("#limits").textContent = s.readOnly
       ? "切换模式须退出后重新启动。启动链接只用一次，请勿刷新或转发。"
@@ -551,7 +557,7 @@
     switchTab("setup");
     $("#importHelp").open = true;
   };
-  $("#reloadVault").onclick = () => act("reload", {}, "已重读，正在刷新链上数据");
+  $("#reloadVault").onclick = () => act("reload", {}, "已重读本组名册，请手动刷新链上数据");
   $("#derive").onclick = () => {
     const start = $("#start").value,
       count = +$("#count").value,

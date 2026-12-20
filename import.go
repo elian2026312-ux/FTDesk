@@ -71,11 +71,16 @@ func secretSummary(s string) string {
 
 // runImport 终端交互导入：密码、助记词、私钥全部隐藏输入，屏幕只显示单词数和派生出的地址。
 func runImport(dataDir string) error {
-	if dataDir == "" {
-		dataDir = dataRoot() + "/.data"
+	g, err := lockGroup(dataDir)
+	if err != nil {
+		return err
 	}
-	v := NewVault(filepath.Join(dataDir, "keys.json"))
-	fmt.Printf("\n  凌烟阁决 · 导入账号 → %s\n", v.path)
+	defer g.close()
+	v := NewVault(filepath.Join(g.dir, "keys.json"))
+	if err = v.joinGroup(g); err != nil {
+		return err
+	}
+	fmt.Printf("\n  凌烟阁决 · 导入账号 → %q\n", v.path)
 	fmt.Println("  助记词/私钥全程隐藏输入，不会显示，也不会写入明文文件。")
 
 	if v.Exists() {

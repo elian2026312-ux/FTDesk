@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
     <meta name="color-scheme" content="dark" />
-    <title>凌烟阁决 · 战队控制台 · RC3 源码版</title>
+    <title>凌烟阁决 · 战队控制台 · FTDesk RC3.1</title>
     <link rel="icon" href="data:," />
     <link rel="stylesheet" href="app.css" />
   </head>
@@ -26,17 +26,17 @@
           >
         </nav>
         <div class="chips">
-          <span class="chip mint">RC3 · FT · 6714</span><span id="masterTag" class="chip">主号 —</span
+          <span class="chip mint">RC3.1 · FT · 6714</span><span id="masterTag" class="chip">主号 —</span
           ><span class="chip" id="block">连接中</span><span class="chip" id="lock">—</span>
         </div>
       </div>
     </header>
     <div class="shell">
       <main>
-        <div class="panel compact" aria-live="polite"><b id="securityMode">正在验证本机入口…</b><p id="limits" class="dim"></p></div>
+        <div class="panel compact" aria-live="polite"><div id="groupTag" dir="auto" style="overflow-wrap:anywhere;margin-bottom:6px"></div><b id="securityMode">正在验证本机入口…</b><p id="limits" class="dim"></p></div>
         <div id="offline" hidden class="warning"></div>
         <div id="gate" class="panel compact row" hidden>
-          <b id="gateLabel">密钥库已锁定</b><span class="dim grow">锁定时不自动查询。手动刷新会把地址发给节点。</span>
+          <b id="gateLabel">密钥库已锁定</b><span class="dim grow">锁定时不自动查询。联网模式下，手动刷新会把地址发给节点。</span>
           <form id="unlock">
             <input
               id="pw"
@@ -200,7 +200,7 @@
               <h2>密钥库与账号</h2>
               <button id="lockNow">立即上锁</button>
             </div>
-            <p>助记词、私钥仅在本机终端隐藏输入，网页不接收。导入前先上锁，完成后重新读取。RC3 仅接受新版库，勿覆盖旧数据。</p>
+            <p>助记词、私钥仅在本机终端隐藏输入，网页不接收。导入前确认无任务与待确认交易，上锁并在本组终端按 Ctrl+C 退出。导入完成后重新启动。请勿覆盖 RC2 旧库。</p>
             <details id="pathHelp">
               <summary>密钥保存在哪里</summary>
               <p>当前实际路径</p>
@@ -212,15 +212,14 @@
             </details>
             <details id="importHelp">
               <summary>从终端启动、导入账号</summary>
-              <p>Mac 在编译输出文件夹打开终端，执行以下命令导入；默认只读，-offline 禁止连接节点。-live 可实付，执行整批前再次验密。</p>
-              <code>./funtang-bot -import</code>
+              <p>先把程序单独复制到新账号组，进入账号组文件夹打开终端。Mac 导入命令如下；默认只读，-offline 禁止连接节点。-live 可实付，执行整批前再次验密。</p>
+              <code>./FTDesk -import</code>
               <p>
-                Windows 使用相应 Windows 编译版，运行 .\funtang-bot.exe
-                -import。不要在命令行参数或聊天里填写助记词。
+                Windows 在本组 PowerShell 中运行 <code>.\FTDesk.exe -import</code>。不要在命令行参数或聊天里填写助记词。
               </p>
             </details>
             <div class="row">
-              <button id="reloadVault">终端导入完成 · 重新读取账号</button
+              <button id="reloadVault">重新读取本组名册</button
               ><span id="deriveHint" class="dim"></span>
             </div>
             <div class="row">
@@ -257,7 +256,7 @@
               ><button id="saveSettings">保存设置</button>
             </div>
             <p class="dim">
-              关闭主号参赛后，主号不报名。保存时同步记录跑局页的补足目标；勾选账号和分组保存在当前浏览器。
+              关闭主号参赛后，主号不报名。保存时同步记录跑局页的补足目标；勾选账号和分组仅留在当前页面内存中。
             </p>
           </div>
           <div class="panel">

@@ -13,8 +13,12 @@
 *.test
 *.out
 *.command
+!/双击编译.command
+/.ftdesk-build.*/
 *.cmd
 *.png
+!/docs/offline.png
+!/docs/import-help.png
 *.jpg
 *.mp4
 *.sqlite*
@@ -32,6 +36,8 @@ node_modules/
 dist/
 bin/
 /funtang-bot
+/FTDesk
+.instance.lock
 /FTDesk-RC2/
 /FTDesk-RC3/
 ft-team.address

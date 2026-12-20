@@ -14,7 +14,6 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -174,7 +173,7 @@ func (s *Server) routes() http.Handler {
 		}
 		s.ok(w, map[string]any{
 			"used": e.v.exposure(), "readOnly": e.ch.readOnly, "offline": len(e.ch.rpcs) == 0, "exists": e.v.Exists(), "locked": e.v.Locked(), "hasMnemonic": e.v.HasMnemonic(),
-			"team": e.teamID(), "vaultPath": e.v.path, "contracts": map[string]string{"擂台": Arena.Hex(), "FT": FT.Hex(), "师承": Registry.Hex(), "归属": Vesting.Hex(), "DAI": DAI.Hex(), "数据视图": Views.Hex()}, "snap": e.Snapshot(), "job": e.Job(), "settings": e.Settings(),
+			"group": groupName(e.dataDir), "team": e.teamID(), "vaultPath": e.v.path, "contracts": map[string]string{"擂台": Arena.Hex(), "FT": FT.Hex(), "师承": Registry.Hex(), "归属": Vesting.Hex(), "DAI": DAI.Hex(), "数据视图": Views.Hex()}, "snap": e.Snapshot(), "job": e.Job(), "settings": e.Settings(),
 			"logs": lines, "logSeq": seq, "meta": e.v.Meta(), "chainId": chainID,
 		})
 		return nil
@@ -213,6 +212,9 @@ func (s *Server) routes() http.Handler {
 			return fmt.Errorf("请先上锁再重新读取")
 		}
 		v := NewVault(e.v.path)
+		if err := v.joinGroup(e.v.guard); err != nil {
+			return err
+		}
 		if !v.Exists() {
 			return fmt.Errorf("未找到有效密钥文件")
 		}
@@ -408,45 +410,56 @@ func openBrowser(u string) {
 	default:
 		cmd = exec.Command("xdg-open", u)
 	}
-	_ = cmd.Start()
-}
-
-func dataRoot() string {
-	cwd, _ := os.Getwd()
-	exe, err := os.Executable()
-	if err != nil || strings.Contains(exe, "go-build") {
-		return cwd
+	if err := cmd.Run(); err != nil {
+		log.Print("未能自动打开浏览器。确认无任务后按 Ctrl+C 退出，在本组终端用原模式加 -no-open 重启，切勿分享入口。")
 	}
-	return filepath.Dir(exe)
 }
 
-// runWeb 启动本地网页版。
+// Explicit addresses never fall back, including an explicit default port.
+func listenDesk(addr string, auto bool) (net.Listener, error) {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil || host != "127.0.0.1" && host != "::1" && host != "localhost" {
+		return nil, fmt.Errorf("仅允许有效的回环地址")
+	}
+	if host == "localhost" {
+		host = "127.0.0.1"
+	}
+	ln, err := net.Listen("tcp", net.JoinHostPort(host, port))
+	if err != nil && auto && addressBusy(err) {
+		ln, err = net.Listen("tcp", net.JoinHostPort(host, "0"))
+	}
+	if err != nil {
+		return nil, fmt.Errorf("端口被占用或无法监听，请先核实旧实例和任务：%w", err)
+	}
+	return ln, nil
+}
+
 func runWeb(rpcs []string, addr, dataDir string, noOpen bool) {
-	serveDesk(rpcs, addr, dataDir, noOpen, false)
+	serveDesk(rpcs, addr, dataDir, noOpen, false, false)
 }
-func serveDesk(rpcs []string, addr, dataDir string, noOpen, live bool) {
-	if dataDir == "" {
-		dataDir = dataRoot() + "/.data"
+func serveDesk(rpcs []string, addr, dataDir string, noOpen, live, auto bool) {
+	g, err := lockGroup(dataDir)
+	if err != nil {
+		log.Fatal(err)
 	}
+	defer g.close()
 	ring := &logRing{}
 	log.SetFlags(log.Ltime)
 	log.SetOutput(privateWriter{io.MultiWriter(os.Stderr, ring)})
 
-	e := NewEngine(rpcs, dataDir, ring)
+	e := NewEngine(rpcs, g.dir, ring)
+	if err = e.v.joinGroup(g); err != nil {
+		log.Fatal(err)
+	}
+	ln, err := listenDesk(addr, auto)
+	if err != nil {
+		log.Fatal(err)
+	}
 	e.ch.readOnly = !live
 	e.ch.managed = true
 	boot := rand.Text()
 	s := &Server{e: e, bootstrap: boot, bootUntil: time.Now().Add(2 * time.Minute)}
 
-	host, _, err := net.SplitHostPort(addr)
-	if err != nil || host != "127.0.0.1" && host != "::1" && host != "localhost" {
-		log.Fatal("仅允许有效的回环地址")
-	}
-	// Never silently move the same vault to a second port when a copy is already running.
-	ln, err := net.Listen("tcp", addr)
-	if err != nil {
-		log.Fatalf("端口被占用或无法监听：请核实旧版任务并退出旧版，不要多开。%v", err)
-	}
 	go func() {
 		t := time.NewTicker(3 * time.Second)
 		defer t.Stop()
@@ -467,13 +480,13 @@ func serveDesk(rpcs []string, addr, dataDir string, noOpen, live bool) {
 
 	s.origin = ln.Addr().String()
 	u := fmt.Sprintf("http://%s/#start=%s", s.origin, boot)
-	log.Print("凌烟阁决 · 网页版已启动 · 仅本机访问")
+	fmt.Fprintf(os.Stderr, "FTDesk RC3.1 · 账号组 %q · 本机 %s\n", groupName(g.dir), s.origin)
 	if noOpen {
 		fmt.Fprintln(os.Stderr, u)
 	}
 	log.Print("启动入口两分钟内有效，只能用一次，切勿转发。")
 	if !noOpen {
-		openBrowser(u)
+		go openBrowser(u)
 	}
 	srv := &http.Server{Handler: s.routes(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 75 * time.Second, IdleTimeout: 60 * time.Second}
 	log.Fatal(srv.Serve(ln))

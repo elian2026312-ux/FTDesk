@@ -18,7 +18,7 @@ var defaultRPCs = []string{
 
 func main() {
 	rpc := flag.String("rpc", "", "HTTPS 节点，可用逗号分隔；本机测试可用回环 HTTP")
-	addr := flag.String("addr", "127.0.0.1:8899", "仅监听本机")
+	addr := flag.String("addr", "127.0.0.1:8899", "仅监听本机；未指定时遇占用换空闲端口，指定后固定")
 	data := flag.String("data", "", "独立数据目录")
 	noOpen := flag.Bool("no-open", false, "仅向终端显示一次性本机入口，勿转发")
 	live := flag.Bool("live", false, "明确启用实付；仍须解锁、预览并再次输入密码")
@@ -51,5 +51,11 @@ func main() {
 	if *offline {
 		rpcs = nil
 	}
-	serveDesk(rpcs, *addr, *data, *noOpen, *live)
+	auto := true
+	flag.Visit(func(f *flag.Flag) {
+		if f.Name == "addr" {
+			auto = false
+		}
+	})
+	serveDesk(rpcs, *addr, *data, *noOpen, *live, auto)
 }
